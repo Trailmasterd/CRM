@@ -14,6 +14,7 @@ use ChurchCRM\Plugin\ApprovedPluginRegistry;
 use ChurchCRM\Plugin\PluginManager;
 use ChurchCRM\Utils\SystemIdentity;
 use ChurchCRM\Utils\VersionUtils;
+use Monolog\Level;
 use Monolog\LogRecord;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Propel;
@@ -283,6 +284,29 @@ class TelemetryService
                 : SystemConfig::getValue('sTelemetryUpgradeFromVersion');
             $lifecycleEvent = self::buildLifecycleEvent($level, $systemId, $coveredVersion, $currentVersion, $dbFromVersion);
             if ($lifecycleEvent !== null) {
+                if ($lifecycleEvent['event'] === 'upgrade_completed') {
+                    // An upgrade that arrived outside the in-app path (manual file
+                    // replacement, a Docker image swap, a hosting panel install) never
+                    // ran captureUpgradeStarted() on the old code, so emit the same
+                    // upgrade_started event here, destination-side, before completion.
+                    $startedVersion = $send === null
+                        ? (ConfigQuery::create()->findOneByName('sTelemetryUpgradeStartedVersion')?->getValue() ?? '')
+                        : self::upgradeStartedVersion();
+                    $startedEvent = self::buildUpgradeStartedEvent(
+                        (string) $lifecycleEvent['properties']['from_version'],
+                        $currentVersion,
+                        $startedVersion
+                    );
+                    if ($startedEvent !== null) {
+                        $startedAcknowledged = $send !== null
+                            ? $send($startedEvent['event'], $startedEvent['properties'])
+                            : self::sendNow($startedEvent['event'], $startedEvent['properties'], $systemId);
+                        if ($startedAcknowledged === false) {
+                            return;
+                        }
+                        self::recordUpgradeStartedVersion($currentVersion);
+                    }
+                }
                 $acknowledged = $send !== null
                     ? $send($lifecycleEvent['event'], $lifecycleEvent['properties'])
                     : self::sendNow($lifecycleEvent['event'], $lifecycleEvent['properties'], $systemId);
@@ -290,6 +314,8 @@ class TelemetryService
                     return;
                 }
                 SystemConfig::setValue('sTelemetryLifecycleVersion', $currentVersion);
+                // A later downgrade and re-upgrade to this version reports its own start.
+                self::recordUpgradeStartedVersion('');
                 if ($dbFromVersion !== '') {
                     SystemConfig::setValue('sTelemetryUpgradeFromVersion', '');
                 }
@@ -347,6 +373,52 @@ class TelemetryService
                 'from_version' => $fromVersion,
             ]),
         ];
+    }
+
+    /**
+     * The destination-side upgrade_started event for an upgrade that arrived outside the
+     * in-app path. Same event name and payload shape as captureUpgradeStarted(). Null when
+     * the move is not to a newer version, or when an upgrade_started for the destination
+     * version is already recorded (the in-app path records it before replacing the code,
+     * and a destination-side emission records it here), so each upgrade reports one start.
+     */
+    public static function buildUpgradeStartedEvent(string $fromVersion, string $toVersion, string $startedVersion = ''): ?array
+    {
+        if (self::installProfile() === 'test' || $fromVersion === '' || $toVersion === ''
+            || !version_compare($toVersion, $fromVersion, '>') || $startedVersion === $toVersion) {
+            return null;
+        }
+
+        return [
+            'event' => 'upgrade_started',
+            'properties' => array_merge(self::lifecycleProperties($fromVersion), [
+                'from_version' => $fromVersion,
+                'to_version' => $toVersion,
+            ]),
+        ];
+    }
+
+    private static function upgradeStartedVersion(): string
+    {
+        try {
+            $version = SystemConfig::isInitialized() ? SystemConfig::getValue('sTelemetryUpgradeStartedVersion') : '';
+
+            return is_string($version) ? $version : '';
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    /** Record the destination version an upgrade_started was acknowledged for, so it is never emitted twice. */
+    private static function recordUpgradeStartedVersion(string $toVersion): void
+    {
+        try {
+            if (SystemConfig::isInitialized()) {
+                SystemConfig::setValue('sTelemetryUpgradeStartedVersion', $toVersion);
+            }
+        } catch (\Throwable) {
+            // Telemetry bookkeeping must never break bootstrap.
+        }
     }
 
     /**
@@ -601,7 +673,12 @@ class TelemetryService
             self::capture('upgrade_started', array_merge(self::lifecycleProperties($fromVersion), [
                 'from_version' => $fromVersion,
                 'to_version' => $toVersion,
-            ]));
+            ]), null, static function () use ($toVersion): void {
+                // Recorded only once PostHog acknowledges the send, so the first run of
+                // the new code knows this start was already reported and does not
+                // emit a second, destination-side upgrade_started for the same upgrade.
+                self::recordUpgradeStartedVersion($toVersion);
+            });
         } catch (\Throwable) {
             // Telemetry must never stop an upgrade.
         }
@@ -709,7 +786,8 @@ class TelemetryService
 
     /**
      * A failed first install has no configuration yet, but it has the system ID file, so its attempts and the
-     * install that finally succeeds share one ID. Sent at every level.
+     * install that finally succeeds share one ID. Sent at every level, once per install, reason and UTC day,
+     * so a church that retries a typo five times counts once.
      */
     public static function captureInstallFailure(string $reason, ?string $serverVersion = null, ?int $databaseErrorCode = null): void
     {
@@ -717,8 +795,14 @@ class TelemetryService
         if ($installId === null) {
             return;
         }
+        $reason = in_array($reason, self::INSTALL_FAILURE_REASONS, true) ? $reason : 'other';
+        $markerKey = 'install_failed|' . $reason;
+        $date = gmdate('Y-m-d');
+        if (!self::canLogToday($markerKey, $installId, $date)) {
+            return;
+        }
         $properties = array_merge(self::lifecycleProperties(VersionUtils::getInstalledVersion()), [
-            'failure_reason' => in_array($reason, self::INSTALL_FAILURE_REASONS, true) ? $reason : 'other',
+            'failure_reason' => $reason,
         ]);
         if ($databaseErrorCode !== null) {
             $properties['database_error_code'] = $databaseErrorCode;
@@ -729,7 +813,16 @@ class TelemetryService
             // succeeded before a later step failed).
             $properties = array_merge($properties, self::databaseProperties($serverVersion));
         }
-        self::capture('install_failed', $properties, $installId);
+        self::capture(
+            'install_failed',
+            $properties,
+            $installId,
+            static function () use ($markerKey, $installId, $date): void {
+                self::claimLogMarkerToday($markerKey, $installId, $date);
+            },
+            false,
+            'log:' . $date . ':' . $installId . ':' . $markerKey
+        );
     }
 
     /** Report a completed setup that proceeded past failed system checks, by their fixed English names. */
@@ -1022,7 +1115,11 @@ class TelemetryService
         }
 
         $message = self::scrubLogMessage($record->message);
+        $exception = $record->level->value >= Level::Error->value ? self::exceptionProperties($record->context) : [];
         $markerKey = $record->level->name . '|' . $message;
+        if ($exception !== []) {
+            $markerKey .= '|' . $exception['exception_class'] . '|' . ($exception['exception_file'] ?? '') . ':' . ($exception['exception_line'] ?? '');
+        }
         $date = gmdate('Y-m-d');
         $scope = self::defaultLogScope();
         if (!self::canLogToday($markerKey, null, $date, $scope)) {
@@ -1035,7 +1132,7 @@ class TelemetryService
             'channel'        => $record->channel,
             'correlation_id' => $record->extra['correlation_id'] ?? null,
             // Raw request paths and remote_ip can identify church records or users.
-        ]);
+        ], $exception);
 
         if ($record->message === 'User lacks required role' && isset($record->context['role_name'])) {
             $properties['route_pattern'] = $record->context['route_pattern'] ?? null;
@@ -1053,6 +1150,44 @@ class TelemetryService
             false,
             'log:' . $date . ':' . $scope . ':' . $markerKey
         );
+    }
+
+    private const MAX_TRACE_FRAMES = 20;
+
+    /**
+     * The exception in a log context, logged as a Throwable or as its class name with details beside it.
+     * Its message is left out: exception text can hold any record value, such as a birth date.
+     *
+     * @return array{exception_class?:string,exception_file?:string,exception_line?:int,exception_trace?:string}
+     */
+    private static function exceptionProperties(array $context): array
+    {
+        $exception = $context['exception'] ?? $context['exception_class'] ?? null;
+        if ($exception instanceof \Throwable) {
+            $context = [
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+                'trace' => $exception->getTraceAsString(),
+            ];
+            $exception = $exception::class;
+        } elseif (!is_string($exception) || !is_a($exception, \Throwable::class, true)) {
+            return [];
+        }
+
+        // Frame arguments can carry member details or secrets, so a frame keeps only its file and line.
+        preg_match_all('/^#\d+ (?!\[internal function\])(.+?)\((\d+)\): /m', (string) ($context['trace'] ?? ''), $frames, PREG_SET_ORDER);
+        $trace = array_map(
+            static fn (array $frame): string => self::relativeSourcePath($frame[1]) . ':' . $frame[2],
+            array_slice($frames, 0, self::MAX_TRACE_FRAMES)
+        );
+
+        return array_filter([
+            // An anonymous class name carries its full file path after a null byte.
+            'exception_class' => explode("\0", $exception, 2)[0],
+            'exception_file' => self::relativeSourcePath((string) ($context['file'] ?? '')),
+            'exception_line' => (int) ($context['line'] ?? 0),
+            'exception_trace' => implode("\n", $trace),
+        ]);
     }
 
     public const FATAL_ERROR_TYPES = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR];
@@ -1667,7 +1802,7 @@ class TelemetryService
             'event'       => $event,
             'distinct_id' => $distinctId,
             'properties'  => $properties + ['$geoip_disable' => true],
-        ]);
+        ], JSON_INVALID_UTF8_SUBSTITUTE);
         if ($payload === false) {
             return false;
         }

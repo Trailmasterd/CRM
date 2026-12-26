@@ -175,6 +175,7 @@ Assert::false(array_key_exists('error_detail', $GLOBALS['lifecyclePayloads'][0][
 Assert::false(array_key_exists('upgrade_script', $GLOBALS['lifecyclePayloads'][0]['properties']));
 Assert::false(array_key_exists('error_detail', $GLOBALS['lifecyclePayloads'][1]['properties']));
 
+(new \ReflectionProperty(\ChurchCRM\Service\TelemetryService::class, 'logDedupeDirectory'))->setValue(null, sys_get_temp_dir() . '/crm-telemetry-test-' . bin2hex(random_bytes(6)));
 $GLOBALS['lifecyclePayloads'] = [];
 TelemetryService::captureInstallFailure('schema_import_failed');
 TelemetryService::captureInstallFailure('SQLSTATE[42000] church data');
@@ -185,6 +186,7 @@ Assert::same($GLOBALS['lifecyclePayloads'][0]['distinct_id'], $GLOBALS['lifecycl
 Assert::false(array_key_exists('database_error', $GLOBALS['lifecyclePayloads'][0]['properties']));
 
 $configs->setValue(null, ['sTelemetryLevel' => $value('none'), 'sInstallDataProfile' => $value('production'), 'sLanguage' => $value('en_US')]);
+(new \ReflectionProperty(\ChurchCRM\Service\TelemetryService::class, 'logDedupeDirectory'))->setValue(null, sys_get_temp_dir() . '/crm-telemetry-test-' . bin2hex(random_bytes(6)));
 $GLOBALS['lifecyclePayloads'] = [];
 TelemetryService::captureInstallFailure('schema_import_failed');
 Assert::same('church-guid', $GLOBALS['lifecyclePayloads'][0]['distinct_id']);
@@ -206,6 +208,7 @@ Assert::same('10.11', $base['database_version']);
 Assert::same(PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION, $base['php_version']);
 
 // A caller-supplied server version wins over the connection's own version.
+(new \ReflectionProperty(\ChurchCRM\Service\TelemetryService::class, 'logDedupeDirectory'))->setValue(null, sys_get_temp_dir() . '/crm-telemetry-test-' . bin2hex(random_bytes(6)));
 $GLOBALS['lifecyclePayloads'] = [];
 TelemetryService::captureInstallFailure('other', '8.4.5-private-host');
 Assert::same('mysql', $GLOBALS['lifecyclePayloads'][0]['properties']['database_engine']);
@@ -388,6 +391,18 @@ Assert::same('7.5.0', $emptyDbFrom['properties']['from_version']);
 $sameDbFrom = TelemetryService::buildLifecycleEvent('default', 'church-guid', '7.5.0', '7.9.0', '7.9.0');
 Assert::same('7.5.0', $sameDbFrom['properties']['from_version']);
 
+// A destination-side upgrade_started precedes upgrade_completed when the upgrade arrived
+// outside the in-app path, and the started marker records it so it is emitted only once.
+$destinationStarted = TelemetryService::buildUpgradeStartedEvent('7.8.4', '7.9.0');
+Assert::same('upgrade_started', $destinationStarted['event']);
+Assert::same('7.8.4', $destinationStarted['properties']['from_version']);
+Assert::same('7.9.0', $destinationStarted['properties']['to_version']);
+Assert::same('7.8.4', $destinationStarted['properties']['crm_version']);
+Assert::null(TelemetryService::buildUpgradeStartedEvent('7.9.0', '7.9.0'));
+Assert::null(TelemetryService::buildUpgradeStartedEvent('7.9.0', '7.8.4'));
+Assert::null(TelemetryService::buildUpgradeStartedEvent('', '7.9.0'));
+Assert::null(TelemetryService::buildUpgradeStartedEvent('7.8.4', '7.9.0', '7.9.0'));
+
 // An install with no lifecycle marker that recorded its pre-upgrade version is an upgrade, not a new install.
 $markerless = TelemetryService::buildLifecycleEvent('default', 'church-guid', '', '7.9.0', '7.8.4');
 Assert::same('upgrade_completed', $markerless['event']);
@@ -402,6 +417,7 @@ $configs->setValue(null, [
     'sTelemetryLevel' => $value('default'),
     'sTelemetryLifecycleVersion' => $value('7.5.0'),
     'sTelemetryUpgradeFromVersion' => $value('7.8.4'),
+    'sTelemetryUpgradeStartedVersion' => $value(''),
     'sTelemetryHeartbeatDate' => $value(gmdate('Y-m-d')),
 ]);
 $capturedEvents = [];
@@ -409,7 +425,20 @@ TelemetryService::syncLifecycle(static function (string $event, array $propertie
     $capturedEvents[] = ['event' => $event, 'properties' => $properties];
     return true;
 });
-Assert::same(1, count($capturedEvents));
-Assert::same('upgrade_completed', $capturedEvents[0]['event']);
+Assert::same(2, count($capturedEvents));
+Assert::same('upgrade_started', $capturedEvents[0]['event']);
 Assert::same('7.8.4', $capturedEvents[0]['properties']['from_version']);
+Assert::same(VersionUtils::getInstalledVersion(), $capturedEvents[0]['properties']['to_version']);
+Assert::same('upgrade_completed', $capturedEvents[1]['event']);
+Assert::same('7.8.4', $capturedEvents[1]['properties']['from_version']);
 Assert::same('', SystemConfig::getValue('sTelemetryUpgradeFromVersion'));
+Assert::same('', SystemConfig::getValue('sTelemetryUpgradeStartedVersion'));
+
+// A second sync for the same version emits nothing: the lifecycle marker covers the
+// completion and its start.
+$capturedEvents = [];
+TelemetryService::syncLifecycle(static function (string $event, array $properties) use (&$capturedEvents): bool {
+    $capturedEvents[] = ['event' => $event, 'properties' => $properties];
+    return true;
+});
+Assert::same([], $capturedEvents);

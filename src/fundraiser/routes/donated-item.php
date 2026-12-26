@@ -70,11 +70,11 @@ $app->get('/{fundraiserId}/donated-items/editor[/{itemId}]', function (Request $
         $sPictureURL   = $donatedItemRecord->getPicture();
     }
 
-    // Inner join (mirrors legacy JOIN family_fam): people without a family record are excluded.
+    // People without a family are left out of the drop-down.
     $people = [];
     foreach (
         PersonQuery::create()
-            ->joinFamily()
+            ->joinFamily(null, Criteria::INNER_JOIN)
             ->orderByLastName()
             ->orderByFirstName()
             ->find() as $person
@@ -183,7 +183,7 @@ $app->post('/{fundraiserId}/donated-items/editor[/{itemId}]', function (Request 
 
         $blocker = $iDonor !== null && PersonQuery::create()->findPk($iDonor) === null
             ? gettext('Invalid person ID')
-            : (new FundRaiserService())->getBuyerBlocker($fundraiserId, $iBuyer);
+            : (new FundRaiserService())->getBuyerBlocker($fundraiserId, $iBuyer, $con);
         if ($blocker !== null) {
             FlashService::set($blocker, 'danger');
 

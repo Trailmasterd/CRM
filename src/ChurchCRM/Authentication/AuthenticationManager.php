@@ -19,7 +19,6 @@ use ChurchCRM\Portal\Auth\PortalSessionStore;
 use ChurchCRM\Portal\Auth\SignInAudit;
 use ChurchCRM\Portal\Auth\SignInAuditEvent;
 use ChurchCRM\Portal\Auth\SignInReason;
-use ChurchCRM\Service\NotificationService;
 use ChurchCRM\Service\RememberedDeviceService;
 use ChurchCRM\Utils\ChurchCRMReleaseManager;
 use ChurchCRM\Utils\LoggerUtils;
@@ -281,23 +280,40 @@ class AuthenticationManager
         }
 
         if ($result->isAuthenticated && !$result->preventRedirect) {
-            $redirectLocation = self::validateRedirectPath($_SESSION['location'] ?? null);
-            unset($_SESSION['location']); // clear post-login redirect (one-time use)
-            $redirectLocation ??= DashboardLandingService::signInPathFor(self::getCurrentUser());
-
-            // One-time login tasks: refresh the shared release cache and fetch remote notifications
-            if (ChurchCRMReleaseManager::checkSystemUpdateAvailable()['available']) {
-                ChurchCRMReleaseManager::refreshReleaseSummary();
-            }
-            NotificationService::fetchRemoteNotifications();
-
-            $logger->debug(
-                'Authentication Successful; redirecting to: ' . $redirectLocation
-            );
-            RedirectUtils::redirect($redirectLocation);
+            self::sendToLanding();
         }
 
         return $result;
+    }
+
+    /**
+     * Finishes a staff sign-in that a verified passkey already proved.
+     * Redirects and does not return.
+     */
+    public static function establishVerifiedStaffSession(User $user): void
+    {
+        $provider = new LocalAuthentication();
+        self::setAuthenticationProvider($provider);
+        $provider->completeVerifiedSignIn($user);
+        self::replacePortalSession();
+        self::sendToLanding();
+    }
+
+    private static function sendToLanding(): void
+    {
+        $redirectLocation = self::validateRedirectPath($_SESSION['location'] ?? null);
+        unset($_SESSION['location']); // clear post-login redirect (one-time use)
+        $redirectLocation ??= DashboardLandingService::signInPathFor(self::getCurrentUser());
+
+        // One-time login tasks: refresh the shared release cache.
+        // Remote notifications are cached install-wide and fetched lazily
+        // on first read (NotificationService), never in the sign-in request.
+        if (ChurchCRMReleaseManager::checkSystemUpdateAvailable()['available']) {
+            ChurchCRMReleaseManager::refreshReleaseSummary();
+        }
+
+        LoggerUtils::getAppLogger()->debug('Authentication Successful; redirecting to: ' . $redirectLocation);
+        RedirectUtils::redirect($redirectLocation);
     }
 
     public static function validateUserSessionIsActive(bool $updateLastOperationTimestamp = true): bool
