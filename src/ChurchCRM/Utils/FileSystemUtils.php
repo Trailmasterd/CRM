@@ -2,7 +2,6 @@
 
 namespace ChurchCRM\Utils;
 
-use ChurchCRM\Utils\LoggerUtils;
 
 class FileSystemUtils
 {
@@ -32,7 +31,7 @@ class FileSystemUtils
             mkdir($dst);
             $files = scandir($src);
             foreach ($files as $file) {
-                if ($file != '.' && $file != '..') {
+                if ($file !== '.' && $file !== '..') {
                     self::recursiveCopyDirectory("$src/$file", "$dst/$file");
                 }
             }

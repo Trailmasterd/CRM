@@ -1,5 +1,7 @@
 /// <reference types="cypress" />
 
+import { churchToday } from "../../../support/statement-period";
+
 /**
  * Ids of the events this spec created through the API, so they can be removed
  * again when the spec finishes. Leftover events are not harmless: the events
@@ -62,22 +64,26 @@ function createTestEvent(callback) {
  * future, which puts its row in the always-visible "current events" tbody.
  */
 function createUniqueEvent(title, callback) {
-    const year = new Date().getFullYear();
+    // Derive the year from the church's time zone (sTimeZone), matching the
+    // dashboard's DateTimeUtils::getCurrentYear() instead of the browser clock.
+    cy.getSystemConfig("sTimeZone").then((timeZone) => {
+        const year = churchToday(timeZone).slice(0, 4);
 
-    cy.makePrivateAdminAPICall(
-        "POST",
-        "/api/events",
-        {
-            Title: title,
-            Type: 1,
-            Desc: "",
-            Text: "",
-            Start: `${year}-12-31 23:00:00`,
-            End: `${year}-12-31 23:59:00`,
-            PinnedCalendars: [],
-        },
-        200,
-    );
+        cy.makePrivateAdminAPICall(
+            "POST",
+            "/api/events",
+            {
+                Title: title,
+                Type: 1,
+                Desc: "",
+                Text: "",
+                Start: `${year}-12-31 23:00:00`,
+                End: `${year}-12-31 23:59:00`,
+                PinnedCalendars: [],
+            },
+            200,
+        );
+    });
 
     cy.makePrivateAdminAPICall("GET", "/api/events", null, 200).then((resp) => {
         const matches = resp.body.Events.filter((evt) => evt.Title === title);
@@ -189,7 +195,7 @@ describe("Events Dashboard (MVC)", () => {
             cy.makePrivateAdminAPICall("GET", "/api/events/types", null, 200).then((apiResp) => {
                 expect(apiResp.body).to.have.property("EventTypes");
                 const apiCount = apiResp.body.EventTypes.length;
-                cy.freshAdminFormLogin({ sessionCookie: true });
+                cy.adminRequestLogin();
                 cy.visit("event/dashboard");
 
                 // The view renders the count as a plain <div class="fw-medium">
@@ -207,7 +213,7 @@ describe("Events Dashboard (MVC)", () => {
         it("event title row does not render Quill empty placeholder (<p><br /></p>)", () => {
             // Ensure at least one row exists so the assertion is meaningful.
             createTestEvent(() => {
-                cy.freshAdminFormLogin({ sessionCookie: true });
+                cy.adminRequestLogin();
                 cy.visit("event/dashboard");
                 // The literal markup must NEVER appear as text under any event row
                 cy.get("table tbody").should("not.contain.text", "<p>");
@@ -226,7 +232,7 @@ describe("Events Dashboard (MVC)", () => {
                     { active: false },
                     200,
                 );
-                cy.freshAdminFormLogin({ sessionCookie: true });
+                cy.adminRequestLogin();
 
                 cy.visit(`event/checkin/${eventId}`);
 
@@ -281,7 +287,7 @@ describe("Events Dashboard (MVC)", () => {
                     { active: true },
                     200,
                 );
-                cy.freshAdminFormLogin({ sessionCookie: true });
+                cy.adminRequestLogin();
             });
 
             it("renders the standard action dropdown for each event row", () => {
@@ -341,7 +347,7 @@ describe("Events Dashboard (MVC)", () => {
                     { active: false },
                     200,
                 );
-                cy.freshAdminFormLogin({ sessionCookie: true });
+                cy.adminRequestLogin();
             });
 
             it("Activate POSTs /api/events/{id}/status with active=true", () => {

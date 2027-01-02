@@ -11,7 +11,7 @@ use ChurchCRM\Plugin\Hooks;
 
 class CustomLinksPlugin extends AbstractPlugin
 {
-    private static ?CustomLinksPlugin $instance = null;
+    private static ?self $instance = null;
 
     public function __construct(string $basePath = '')
     {
@@ -19,7 +19,7 @@ class CustomLinksPlugin extends AbstractPlugin
         self::$instance = $this;
     }
 
-    public static function getInstance(): ?CustomLinksPlugin
+    public static function getInstance(): ?self
     {
         return self::$instance;
     }
@@ -62,7 +62,7 @@ class CustomLinksPlugin extends AbstractPlugin
         
         // Only show menu if there are links configured OR user is admin (so they can manage)
         $isAdmin = AuthenticationManager::getCurrentUser()->isAdmin();
-        if (empty($links) && !$isAdmin) {
+        if ($links === [] && !$isAdmin) {
             return $menus;
         }
 

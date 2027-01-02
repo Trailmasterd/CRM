@@ -1,10 +1,10 @@
 /// <reference types="cypress" />
 
 /**
- * A first-time admin explores the demo data, backs it up, starts fresh, then takes the
+ * The Owner explores the demo data, backs it up, starts fresh, then takes the
  * Restore a Backup path from the Setup Dashboard.
- * Runs after 05, which leaves a clean install with admin / changeme and church info saved.
- * Start Fresh returns it to a new install: default password, no church name.
+ * Runs after 05, which leaves a clean install with the Owner's account and church info saved.
+ * Start Fresh returns it to a new install: the Owner keeps their account, no church name.
  */
 
 describe('06 - Explore demo data, start fresh, restore a backup', () => {
@@ -14,14 +14,16 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
         });
     });
 
-    const username = 'admin';
-    const newPassword = 'Cypress@01!';
+    const username = 'owner@testchurch.org';
+    const ownerPassword = 'OwnerP@ss1234!';
     let backupFile;
 
     // The page may be the getting-ready 503, which reloads itself until the rebuild is done.
     const signIn = (password) => {
         cy.clearCookies();
-        cy.visit('/session/begin', { failOnStatusCode: false });
+        cy.task('rebuild:resume');
+        cy.waitUntilAppReady();
+        cy.visit('/session/begin');
         cy.get('input[name=User]', { timeout: 60000 }).type(username);
         cy.get('input[name=Password]').type(`${password}{enter}`);
     };
@@ -35,15 +37,50 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
         });
     };
 
-    afterEach(() => cy.task('rebuild:resume'));
+    afterEach(() => {
+        cy.task('rebuild:resume');
+        cy.task('demoImport:restoreFinance');
+    });
 
-    it('imports the demo data from the Setup Dashboard, backs it up, and starts fresh from the demo banner', () => {
-        signIn('changeme');
+    it('keeps member sign-in off when the Owner retries the demo giving import', () => {
+        signIn(ownerPassword);
         cy.location('pathname', { timeout: 30000 }).should('match', /\/admin\/setup$/);
 
+        cy.task('demoImport:hideFinance');
+        cy.intercept({ method: 'POST', url: '**/admin/api/demo/load', times: 1 }).as('initialDemoImport');
         cy.get('#importDemoDataSetup').click();
         cy.get('#demoImportConfirmBtn').click();
-        cy.location('pathname', { timeout: 120000 }).should('match', /\/people\/dashboard$/);
+        cy.wait('@initialDemoImport', { responseTimeout: 300000 }).then(({ response }) => {
+            expect(response.statusCode).to.eq(200);
+            expect(response.body).to.include({ success: true, givingFailed: true });
+        });
+        cy.task('demoImport:restoreFinance');
+        cy.get('#demoGivingFailed').should('be.visible');
+        cy.get('#tryMemberPortal').should('be.visible');
+
+        cy.request('POST', '/admin/api/system/config/bMemberSignIn', { value: '0' });
+        cy.visit('/admin/setup');
+        cy.intercept('POST', '**/admin/api/demo/load').as('retryDemoGiving');
+        cy.get('#retryDemoGiving').click();
+        cy.wait('@retryDemoGiving', { responseTimeout: 300000 }).then(({ request, response }) => {
+            expect(request.body.force).to.eq(false);
+            expect(response.statusCode).to.eq(200);
+            expect(response.body).to.include({ success: true, givingFailed: false });
+            expect(response.body.imported.payments).to.be.greaterThan(0);
+            expect(response.body.imported.people).to.eq(0);
+        });
+        cy.request('/admin/api/system/config/bMemberSignIn').its('body.value').should('eq', '0');
+        cy.request('/portal/login').its('body').should('not.contain', 'portalDemoSignInForm');
+        cy.visit('/admin/setup');
+        cy.get('#retryDemoGiving').should('not.exist');
+        cy.get('#tryMemberPortal').should('not.exist');
+    });
+
+    it('backs up the demo data and starts fresh from the demo banner', () => {
+        signIn(ownerPassword);
+        cy.visit('/admin/setup');
+        cy.get('#keepExploring').click();
+        cy.location('pathname').should('match', /\/people\/dashboard$/);
         cy.request('/api/families/latest').its('body.families').should('have.length.greaterThan', 0);
 
         cy.request({ method: 'POST', url: '/admin/api/database/backup', body: { BackupType: 0 }, timeout: 60000 }).then(({ body }) => {
@@ -87,13 +124,8 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
     });
 
     it('leaves a clean production install in setup mode', () => {
-        signIn('changeme');
-        cy.location('pathname', { timeout: 30000 }).should('match', /\/account\/password$/);
-        cy.get('#OldPassword').type('changeme');
-        cy.get('#NewPassword1').type(newPassword);
-        cy.get('#NewPassword2').type(newPassword);
-        cy.get('button[type=submit]').click();
-
+        // Start Fresh kept the Owner's account and password: no forced change.
+        signIn(ownerPassword);
         cy.location('pathname', { timeout: 15000 }).should('match', /\/admin\/setup$/);
         cy.get('[data-notification-id="demo-mode"]').should('not.exist');
         cy.get('#setupState').should('have.attr', 'data-state', 'new');
@@ -105,7 +137,7 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
 
         cy.request('/admin/api/system/config/sInstallDataProfile').its('body.value').should('eq', 'production');
         cy.request('/admin/api/system/config/sChurchName').its('body.value').should('eq', '');
-        cy.request('/admin/api/system/config/sTelemetryLevel').its('body.value').should('eq', 'default');
+        cy.request('/admin/api/system/config/sTelemetryLevel').its('body.value').should('eq', '');
         cy.request('/api/persons/latest').its('body.people').should('have.length.lessThan', 2);
         cy.request('/api/families/latest').its('body.families').should('have.length', 0);
         cy.request('/api/groups/').its('body').should('have.length', 0);
@@ -113,7 +145,7 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
     });
 
     it('stays signed in when a ChurchInfo backup is damaged so another file can be chosen', () => {
-        signIn(newPassword);
+        signIn(ownerPassword);
         cy.location('pathname', { timeout: 30000 }).should('match', /\/admin\/setup$/);
         cy.get('#moveFromChurchInfo').click();
         cy.location('search').should('eq', '?context=churchinfo');
@@ -165,7 +197,7 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
     });
 
     it('restores the demo backup from the Setup Dashboard', () => {
-        signIn(newPassword);
+        signIn(ownerPassword);
         cy.location('pathname', { timeout: 30000 }).should('match', /\/admin\/setup$/);
         cy.get('#restoreBackupSetup').click();
         cy.location('pathname').should('match', /\/admin\/system\/restore$/);
@@ -179,7 +211,7 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
         cy.get('#restoreSuccessModal', { timeout: 120000 }).should('be.visible');
         cy.location('pathname', { timeout: 30000 }).should('match', /\/session\/begin$/);
 
-        signIn('changeme');
+        signIn(ownerPassword);
         cy.get('[data-notification-id="demo-mode"]', { timeout: 30000 }).should('exist');
         cy.request('/admin/api/system/config/sChurchName').its('body.value').should('eq', 'Main St. Cathedral');
         cy.request('/api/families/latest').its('body.families').should('have.length.greaterThan', 0);
@@ -190,7 +222,7 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
         // than Cypress's default of 20 loads of the same address.
         Cypress.config('redirectionLimit', 100);
 
-        signIn('changeme');
+        signIn(ownerPassword);
         cy.get('[data-notification-id="demo-mode"]').should('exist');
         cy.visit('/admin/setup');
         cy.get('#moveFromChurchInfo').should('not.exist');
@@ -211,12 +243,8 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
         cy.get('.bootbox .btn-primary', { timeout: 60000 }).click();
         cy.location('pathname', { timeout: 30000 }).should('match', /\/session\/begin$/);
 
-        signIn('changeme');
-        cy.location('pathname', { timeout: 30000 }).should('match', /\/account\/password$/);
-        cy.get('#OldPassword').type('changeme');
-        cy.get('#NewPassword1').type(newPassword);
-        cy.get('#NewPassword2').type(newPassword);
-        cy.get('button[type=submit]').click();
+        signIn(ownerPassword);
+        cy.location('pathname', { timeout: 30000 }).should('match', /\/admin\/setup$/);
 
         cy.get('#moveFromChurchInfo').click();
         cy.location('search').should('eq', '?context=churchinfo');
@@ -233,8 +261,8 @@ describe('06 - Explore demo data, start fresh, restore a backup', () => {
         cy.get('input[name=Password]').type('churchinfoadmin{enter}');
         cy.location('pathname', { timeout: 30000 }).should('match', /\/account\/password$/);
         cy.get('#OldPassword').type('churchinfoadmin');
-        cy.get('#NewPassword1').type(newPassword);
-        cy.get('#NewPassword2').type(newPassword);
+        cy.get('#NewPassword1').type('Cypress@01!');
+        cy.get('#NewPassword2').type('Cypress@01!');
         cy.get('button[type=submit]').click();
 
         cy.expectStaffSignedIn({ timeout: 30000 });

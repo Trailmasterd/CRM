@@ -29,8 +29,8 @@ describe("Review likely duplicates in a people import", () => {
             people.filter(({ text }) => firstNames.some((name) => text.startsWith(`${name} `))).map(({ objid }) => objid),
         );
 
-    after(() => {
-        groupIds.forEach((id) => cy.makePrivateAdminAPICall("DELETE", `/api/groups/${id}`, null, 200));
+    afterEach(() => {
+        groupIds.splice(0).forEach((id) => cy.makePrivateAdminAPICall("DELETE", `/api/groups/${id}`, null, 200));
         cy.makePrivateAdminAPICall("GET", `/api/persons/search/${surname}`, null, 200).then(({ body }) => {
             const families = new Set();
             const people = body.map(({ objid }) => objid);
@@ -47,7 +47,7 @@ describe("Review likely duplicates in a people import", () => {
     });
 
     beforeEach(() => {
-        cy.freshAdminFormLogin({ path: "/login", visible: true, timeout: 10000 });
+        cy.adminRequestLogin();
         cy.intercept("POST", "**/admin/api/import/csv/upload").as("upload");
         cy.intercept("POST", "**/admin/api/import/csv/preview-groups").as("preview");
         cy.intercept("POST", "**/admin/api/import/csv/execute").as("execute");
@@ -101,6 +101,9 @@ describe("Review likely duplicates in a people import", () => {
         cy.get("#duplicate-review-rows tr").eq(1).should("contain.text", "Same phone number: 212-555-0100");
         cy.get("#duplicate-review-rows tr").eq(2).should("contain.text", `Same External Person ID: ${externalId}`);
         cy.get("#duplicate-review").should("contain.text", "Use existing record keeps the person’s details unchanged.");
+        cy.get("#duplicate-update-warning")
+            .should("be.visible")
+            .and("contain.text", "puts back the details it changed on existing people");
         cy.get("#execute-group-import").should("be.disabled");
         checkImportLayout("#group-preview-card", "#duplicate-review", "#accept-duplicate-recommendations");
         cy.request(`/api/persons/search/${surname}`).its("body").should("have.length", 3);
@@ -138,6 +141,70 @@ describe("Review likely duplicates in a people import", () => {
                 ExternalId: externalId,
                 City: "Springfield",
             });
+        });
+    });
+
+    it("warns, then puts back an updated person's details when the import batch is removed", () => {
+        importWithoutReview([`James,${surname},${externalId},,212-555-0111,,Townsville`]);
+        peopleNamed(["James"]).then(([id]) => {
+            cy.request(`/api/person/${id}`).its("body").should("include", { CellPhone: "212-555-0111" }).then(({ City }) => {
+                upload([`James,${surname},${externalId},,212-555-0122,,Springfield`]);
+                cy.get("#execute-import").click();
+                cy.wait("@preview").its("response.statusCode").should("eq", 200);
+                cy.get("#accept-duplicate-recommendations").click();
+                cy.get("#execute-group-import").click();
+                cy.wait("@execute").its("response.statusCode").should("eq", 200);
+                cy.get("#summary-updated").should("have.text", "1");
+                const imported = { CellPhone: "212-555-0122", City: "Springfield" };
+                cy.request(`/api/person/${id}`).its("body").should("include", imported);
+
+                // The batch created nobody, so the confirmation is the only warning.
+                cy.get("#summary-check-import").click();
+                cy.get("#importBatchRestorable").should("contain.text", "put back: 1");
+                cy.contains("button", "Remove Import Batch").click();
+                cy.get(".bootbox-confirm").should("contain.text", "put back: 1").find(".bootbox-cancel").click();
+                cy.get(".bootbox-confirm").should("not.exist");
+                cy.request(`/api/person/${id}`).its("body").should("include", imported);
+
+                cy.contains("button", "Remove Import Batch").click();
+                cy.get(".bootbox-confirm .bootbox-accept").click();
+                cy.contains('[role="alert"]', "Import batch removed.").should("be.visible");
+                cy.request(`/api/person/${id}`).its("body").should("include", { CellPhone: "212-555-0111", City });
+            });
+        });
+    });
+
+    it("adds new members to the existing household on External Person ID reimport", () => {
+        const parentId = `${surname}-parent`;
+        const childId = `${surname}-child`;
+        let familyId;
+        importWithoutReview([
+            `Taylor,${surname},${parentId},,,family,Townsville`,
+            `Jordan,${surname},${childId},,,family,Townsville`,
+        ]);
+        peopleNamed(["Taylor"]).then(([id]) => {
+            cy.request(`/api/person/${id}`).its("body.FamId").then((id) => {
+                expect(id).to.be.greaterThan(0);
+                familyId = id;
+            });
+        });
+
+        upload([
+            `Cameron,${surname},,,,family,Townsville`,
+            `Taylor,${surname},${parentId},,,family,Townsville`,
+            `Jordan,${surname},${childId},,,family,Townsville`,
+        ]);
+        cy.get("#execute-import").click();
+        cy.wait("@preview").its("response.body.duplicates").should("have.length", 2);
+        cy.get("#accept-duplicate-recommendations").click();
+        cy.get("#execute-group-import").click();
+        cy.wait("@execute").its("response.statusCode").should("eq", 200);
+        cy.get("#summary-imported").should("have.text", "1");
+        cy.get("#summary-updated").should("have.text", "2");
+        cy.get("#summary-families").should("have.text", "0");
+        peopleNamed(["Taylor", "Jordan", "Cameron"]).then((ids) => {
+            expect(ids).to.have.length(3);
+            ids.forEach((id) => cy.request(`/api/person/${id}`).its("body.FamId").should("eq", familyId));
         });
     });
 
@@ -207,7 +274,7 @@ describe("Review likely duplicates in a people import", () => {
             cy.request("POST", "/api/groups/", { groupName }).its("body.Id").then((id) => groupIds.push(id));
         });
         importWithoutReview([`Sky,${surname},,sky@example.com,,s,Townsville`]);
-        peopleNamed(["Sky"]).as("sky");
+        peopleNamed(["Sky"]).should("have.length", 1).as("sky");
 
         upload(
             [`Sky,${surname},${sharedId},sky@example.com,,s,Springfield,${groups[0]}`, `Skyler,${surname},${sharedId},,,s,Springfield,${groups[1]}`],

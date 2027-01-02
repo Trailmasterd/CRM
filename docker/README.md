@@ -3,10 +3,13 @@ Docker for ChurchCRM
 
 **Running ChurchCRM for your church?** Use [`production/`](production/compose.yaml)
 with the published release images. Copy it somewhere of your own, copy
-`.env.example` to `.env`, set the two passwords, and run `docker compose up -d`.
+`.env.example` to `.env`, set the two database passwords and
+`CHURCHCRM_ADMIN_PASSWORD`, and run `docker compose up -d`.
 The full guide (setup wizard, backup and restore, upgrades) is the
 [installation guide](https://docs.churchcrm.io/installation/docker). Details are
 in [Official Release Images](#official-release-images) below.
+See [PHP session storage](../README.md#php-session-storage) when configuring a
+custom ChurchCRM session timeout.
 
 Everything else in this directory is for contributors: development, test and CI
 stacks.
@@ -170,7 +173,9 @@ CI / Parallel Testing (GitHub Actions)
 
 The automated test suite runs in parallel with 3 separate test scenarios (root path, subdirectory, new-system setup wizard), each with its own database to avoid conflicts.
 
-Uses: `docker-compose.yaml` + `docker-compose.parallel.yaml` with `--profile ci-root`, `--profile ci-subdir`, `--profile ci-new-system`
+Uses: `docker-compose.yaml` + `docker-compose.parallel.yaml` with `--profile ci-root`, `--profile ci-subdir`, `--profile ci-new-system`.
+The MariaDB 12.3 smoke job layers `docker-compose.mariadb.yaml` and the
+smoke-only `docker-compose.smoke.yaml` seed override onto the `ci-new-system` profile.
 
 See `.github/workflows/build-test-package.yml` for the full workflow.
 
@@ -228,12 +233,13 @@ Every stable GitHub release publishes versioned multi-arch images
 
 | Tag | Variant | Supported |
 | --- | --- | --- |
-| `latest-php8-apache`, `latest` | Current stable Apache build, HTTP on 8080 | Yes. Production Compose uses `latest-php8-apache`. |
-| `<version>-php8-apache` | Apache build for a specific release | Latest stable release only |
+| `latest-php8-apache`, `latest` | Current stable Apache build, HTTP on 8080 | Yes. Production Compose pins a version tag. |
+| `<version>-php8-apache` | Apache build for a specific release | Latest stable release only. Production Compose uses it via `CHURCHCRM_VERSION`. |
 | `<version>-php8-fpm`, `latest-php8-fpm` | PHP-FPM, FastCGI on 9000 | No — needs your own web server |
 
 **To run one:** copy `production/` somewhere of your own, copy `.env.example` to
-`.env`, fill in the two passwords and the site address, and `docker compose up -d`.
+`.env`, fill in the two database passwords, `CHURCHCRM_ADMIN_PASSWORD` and the
+site address, and `docker compose up -d`.
 The stack writes `Include/Config.php` from `.env` on every start, so it opens at
 the sign-in page and the setup wizard stays closed across container replacement.
 The full guide — backup and restore, upgrade paths and the traps worth knowing —
@@ -244,13 +250,35 @@ Canadian receipt archive, custom Member Portal themes, community plugins, church
 logo and letterhead into one folder with checksums. `production/restore.sh FOLDER`
 checks that whole backup — checksums, archives, a trial load into a scratch
 database, the folders its settings name, and its version against the web image
-Compose will start — before it replaces anything. It then stops the web service,
-saves the live data, restores, and starts the web service, stopping it again
-unless it answers with the sign-in page. A restore that would discard a live
-receipt serial or cancellation is refused, with the affected entries listed in
-the safety backup. It adds receipts and never deletes one. An archived receipt
-PDF missing from the backup's register reopens its year until the register
-records it. One restore runs at a time.
+Compose will start — before it replaces anything. It then stops the web and
+scheduler services, saves the live data, restores, and starts the web service,
+stopping it again unless it answers with the sign-in page. The scheduler starts
+last, and only from the image the restore checked. A destination database with no
+ChurchCRM schema — a new volume, or a database that was dropped — is saved as
+it is, without reading settings, and the restore continues. `backup.sh` by
+itself still stops when it cannot read the schema. A restore that would
+discard a live receipt serial or cancellation is refused, with the affected
+entries listed in the safety backup. It adds receipts and never deletes one.
+An archived receipt PDF missing from the backup's register reopens its year
+until the register records it. One restore runs at a time.
+
+**Custom Member Portal themes (Docker).** Put each theme folder at
+`/var/lib/churchcrm/themes/<name>` on the `churchcrm-data` volume. For a theme
+folder named `church`:
+
+```sh
+tar -cf - church | docker compose exec -T web sh -c \
+  'mkdir -p /var/lib/churchcrm/themes && tar -xf - -C /var/lib/churchcrm/themes'
+docker compose restart web
+```
+
+Use this instead of `docker compose cp`, which leaves files the web user does
+not own and `restore.sh` cannot replace. The web container links the folder into
+`Include/themes` on every start, and `backup.sh` archives it. A theme copied
+straight into `Include/themes` lives only in that container, so `backup.sh` stops
+and names it. Move it onto the volume first (check that no theme there already
+has the same name, and that it is not called `default`), restart web, and run the
+backup again. The backup also stops when the selected Member Portal theme is not on the volume.
 
 [`DOCKER_RELEASE.md`](DOCKER_RELEASE.md) covers the release engineering side:
 how the workflow builds and publishes, and the one-time DockerHub credentials.

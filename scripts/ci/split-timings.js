@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 
 /**
- * cypress/split-timings.json holds one duration per sharded spec (api, ui, ui-admin). scripts/ci/shard-specs.js reads it
+ * cypress/split-timings.json holds one duration per spec of the CI suites (api, ui, ui-admin, smoke). scripts/ci/shard-specs.js reads it
  * to give every shard about the same run time.
  *
  *   node scripts/ci/split-timings.js check
  *       Fails on a malformed file, a duplicate, an unsorted list, or an entry whose spec no
  *       longer exists. A spec missing from the file is fine: it gets the average duration.
  *
- *   node scripts/ci/split-timings.js update [--area api|ui|ui-admin] LOG...
+ *   node scripts/ci/split-timings.js update [--area api|ui|ui-admin|smoke] LOG...
  *       Rewrites the file from the "Run Finished" tables of Cypress job logs
  *       (gh run view --job <id> --log > job.log). Several logs of one spec are averaged.
  *       --area names the spec folder the following logs ran; it keeps a name that exists
@@ -18,19 +18,26 @@
  *       The same, from the passing root Cypress jobs of one Actions run (needs GH_TOKEN and GITHUB_REPOSITORY).
  *       Master CI runs it after each run and caches the file for later runs to shard by.
  *       The cache key carries the committed file's hash, so a committed correction wins:
- *       quick CI starts a fresh cache line from it on the next master run.
+ *       the next master quick run starts a fresh cache line from it.
  *
  *   node scripts/ci/split-timings.js shard-report RUN_ID
  *       Lists the run's Cypress shard durations against the 60-minute shard timeout in the
  *       step summary, slowest first.
+ *
+ *   node scripts/ci/split-timings.js shard-projection [--open-issue]
+ *       Splits each whole-suite group by the recorded timings and reports every shard projected
+ *       over 30 minutes. With --open-issue (needs GH_TOKEN and GITHUB_REPOSITORY) it opens one
+ *       issue for the agent queue unless one is already open.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { GROUPS } = require('./test-tiers');
+const { partition, readDurations } = require('./shard-specs');
 
 const root = path.join(__dirname, '..', '..');
 const timingsFile = path.join('cypress', 'split-timings.json');
-const AREAS = ['api', 'ui', 'ui-admin'];
+const AREAS = ['api', 'ui', 'ui-admin', 'smoke'];
 // Cypress spends about 2 s per spec file outside the spec: start-up and the row-count guard.
 const PER_SPEC_OVERHEAD_MS = 2000;
 // gh run view --log prints the escape byte as the two characters ^[.
@@ -151,18 +158,14 @@ function update(logs, repo = root) {
     return { updated: Object.keys(samples).length, total: durations.length };
 }
 
-// Quick CI job names read "cypress / Staff UI / root / PHP 8.4 / shard 0 / Cypress".
-const JOB_AREAS = [
-    ['/ API /', 'api'],
-    ['/ Admin UI /', 'ui-admin'],
-    ['/ Staff UI /', 'ui'],
-];
+// Smoke is a top-level job named "Smoke (root, PHP 8.4)"; other job names read "E2E testing / Staff UI shard 0 (root, PHP 8.4)"; runs before December 2026
+// read "cypress / Staff UI / root / PHP 8.4 / shard 0".
+const JOB_AREAS = { API: 'api', 'Admin UI': 'ui-admin', 'Staff UI': 'ui', Smoke: 'smoke' };
 
 function jobArea(name) {
-    if (!name.includes(' / root / ')) {
-        return null;
-    }
-    return JOB_AREAS.find(([label]) => name.includes(label))?.[1] ?? null;
+    const match = name.match(/^E2E testing \/ (.+?)(?: shard \d+)? \(root, /) ?? name.match(/\/ (API|Admin UI|Staff UI|Smoke) \/ root \//);
+    if (name.startsWith('Smoke (root, ')) return 'smoke';
+    return match ? JOB_AREAS[match[1]] ?? null : null;
 }
 
 // The cap is a hang guard; a balanced shard runs about 30 minutes.
@@ -193,6 +196,54 @@ function shardReport(jobs, cap = SHARD_CAP_MINUTES) {
         ...rows,
         '',
     ].join('\n');
+}
+
+const GROUP_AREAS = { api: 'api', staff: 'ui', admin: 'ui-admin' };
+const PROJECTION_LIMIT_MINUTES = 30;
+const PROJECTION_ISSUE_TITLE = 'Rebalance Cypress shards: a projected shard runs over 30 minutes';
+
+// Projected minutes of every shard of each whole-suite group, from the recorded timings.
+function shardProjection(repo = root, limit = PROJECTION_LIMIT_MINUTES) {
+    const durations = readDurations(path.join(repo, timingsFile));
+    const over = [];
+    for (const group of GROUPS) {
+        const area = GROUP_AREAS[group.key];
+        if (!area) continue;
+        const specs = listSpecs(repo, area);
+        for (let index = 0; index < group.shards; index += 1) {
+            const { weight } = partition(specs, durations, group.shards, index);
+            const minutes = weight / 60000;
+            if (minutes > limit) over.push({ group: group.label, shard: index, minutes: Math.round(minutes * 10) / 10 });
+        }
+    }
+    return over.sort((a, b) => b.minutes - a.minutes);
+}
+
+function projectionIssueBody(over, limit = PROJECTION_LIMIT_MINUTES) {
+    return [
+        `**BLUF:** the recorded spec timings project ${over.length} Cypress shard(s) over ${limit} minutes. Add shards or split the slowest specs so each shard is back under ${limit} minutes.`,
+        '',
+        '| Group | Shard | Projected minutes |',
+        '| --- | ---: | ---: |',
+        ...over.map(({ group, shard, minutes }) => `| ${group} | ${shard} | ${minutes} |`),
+        '',
+        'Opened by the master quick run (`split-timings.js shard-projection`). Shard counts live in `GROUPS` in `scripts/ci/test-tiers.js`.',
+    ].join('\n');
+}
+
+async function openProjectionIssue(over, { repo = process.env.GITHUB_REPOSITORY, token = process.env.GH_TOKEN, fetchImpl = fetch } = {}) {
+    const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' };
+    const api = `https://api.github.com/repos/${repo}/issues`;
+    const existing = await fetchImpl(`${api}?state=open&labels=build&per_page=100`, { headers });
+    if (!existing.ok) throw new Error(`GET issues: HTTP ${existing.status}`);
+    if ((await existing.json()).some(({ title }) => title === PROJECTION_ISSUE_TITLE)) return null;
+    const created = await fetchImpl(api, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: PROJECTION_ISSUE_TITLE, body: projectionIssueBody(over), labels: ['build', 'Performance'] }),
+    });
+    if (!created.ok) throw new Error(`POST issues: HTTP ${created.status}`);
+    return (await created.json()).html_url;
 }
 
 function githubGet({ repo = process.env.GITHUB_REPOSITORY, token = process.env.GH_TOKEN, fetchImpl = fetch } = {}) {
@@ -241,7 +292,7 @@ if (require.main === module) {
     } else if (command === 'update-run' && rest.length === 1) {
         runLogs(rest[0]).then((logs) => {
             if (!logs.length) {
-                throw new Error(`Run ${rest[0]} has no passing quick CI root Cypress jobs to read.`);
+                throw new Error(`Run ${rest[0]} has no passing root Cypress jobs to read.`);
             }
             const result = update(logs);
             console.log(`Read ${logs.length} job logs. Updated ${result.updated} specs; ${result.total} in ${timingsFile}.`);
@@ -254,10 +305,20 @@ if (require.main === module) {
                 fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
             }
         });
+    } else if (command === 'shard-projection') {
+        const over = shardProjection();
+        if (!over.length) {
+            console.log(`Every projected shard is under ${PROJECTION_LIMIT_MINUTES} minutes.`);
+        } else {
+            over.forEach(({ group, shard, minutes }) => console.log(`${group} shard ${shard}: ${minutes} min`));
+            if (rest.includes('--open-issue')) {
+                openProjectionIssue(over).then((url) => console.log(url ? `Opened ${url}` : 'An open issue already tracks this.'));
+            }
+        }
     } else {
-        console.error('usage: split-timings.js check | update [--area NAME] LOG... | update-run RUN_ID | shard-report RUN_ID');
+        console.error('usage: split-timings.js check | update [--area NAME] LOG... | update-run RUN_ID | shard-report RUN_ID | shard-projection [--open-issue]');
         process.exit(2);
     }
 }
 
-module.exports = { check, jobArea, parseRunFinished, runLogs, shardReport, update };
+module.exports = { check, jobArea, openProjectionIssue, parseRunFinished, projectionIssueBody, runLogs, shardProjection, shardReport, update };

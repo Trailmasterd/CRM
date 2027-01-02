@@ -10,22 +10,15 @@
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
 
 -- Test data only. The schema comes from src/mysql/install/Install.sql, which the test
--- database loads first (docker/docker-compose.yaml). Install.sql pre-fills the tables
--- deleted below; custom-field columns and groupprop_* tables are created by the app at run
+-- database loads first (docker/docker-compose.yaml). The seed builds on the rows
+-- Install.sql ships: fixture rows are added on top, and the few defaults the specs need
+-- changed are updated in place. A table Install.sql pre-fills is deleted only where the
+-- fixtures replace its contents outright (eventcountnames_evctnm, user_usr). Custom-field columns and groupprop_* tables are created by the app at run
 -- time, so they are created here. Refresh with: mariadb-dump --no-create-info
 -- --complete-insert --order-by-primary --skip-comments
 
-DELETE FROM `calendars`;
-DELETE FROM `config_cfg`;
-DELETE FROM `donationfund_fun`;
 DELETE FROM `eventcountnames_evctnm`;
-DELETE FROM `event_types`;
-DELETE FROM `list_lst`;
-DELETE FROM `person_per`;
-DELETE FROM `propertytype_prt`;
-DELETE FROM `property_pro`;
-DELETE FROM `userconfig_ucfg`;
-DELETE FROM `user_settings`;
+DELETE FROM `user_role_uro`;
 DELETE FROM `user_usr`;
 
 ALTER TABLE `person_custom` ADD COLUMN `c1` mediumint(9) DEFAULT NULL, ADD COLUMN `c2` varchar(50) DEFAULT NULL, ADD COLUMN `c3` varchar(100) DEFAULT NULL, ADD COLUMN `c4` tinyint(4) DEFAULT NULL, ADD COLUMN `c5` varchar(100) DEFAULT NULL, ADD COLUMN `c6` date DEFAULT NULL, ADD COLUMN `c7` text DEFAULT NULL, ADD COLUMN `c8` year(4) DEFAULT NULL, ADD COLUMN `c9` enum('false','true') DEFAULT NULL, ADD COLUMN `c10` enum('winter','spring','summer','fall') DEFAULT NULL, ADD COLUMN `c11` int(11) DEFAULT NULL, ADD COLUMN `c12` decimal(10,2) DEFAULT NULL, ADD COLUMN `c13` varchar(30) DEFAULT NULL;
@@ -133,9 +126,7 @@ INSERT INTO `calendar_events` (`calendar_id`, `event_id`) VALUES (2,1),
 (2,2),
 (2,3);
 
-INSERT INTO `calendars` (`calendar_id`, `name`, `accesstoken`, `foregroundColor`, `backgroundColor`, `ministry_id`) VALUES (1,'Public Calendar',NULL,'FFFFFF','00AA00',NULL),
-(2,'Private Calendar',NULL,'FFFFFF','0000AA',NULL),
-(3,'Choir Rehearsals',NULL,'FA8072','212F3D',NULL),
+INSERT INTO `calendars` (`calendar_id`, `name`, `accesstoken`, `foregroundColor`, `backgroundColor`, `ministry_id`) VALUES (3,'Choir Rehearsals',NULL,'FA8072','212F3D',NULL),
 (4,'Community Outreach',NULL,'FA8072','212F3D',NULL),
 (5,'Facility Bookings',NULL,'FA8072','212F3D',NULL),
 (6,'Youth Ministry',NULL,'FFFFFF','795548',NULL);
@@ -160,7 +151,6 @@ INSERT INTO `config_cfg` (`cfg_name`, `cfg_value`) VALUES ('bAllowPrereleaseUpgr
 ('bUseScannedChecks',''),
 ('iChurchLatitude','39.1111974'),
 ('iChurchLongitude','-94.5838009'),
-('iDoNotEmailPropertyId','31'),
 ('iMaxFailedLoginsPerIP','1000'),
 ('iMemberSignInRequestsPerIP','1000'),
 ('IncludeDataInNewPersonNotifications',''),
@@ -188,7 +178,8 @@ INSERT INTO `config_cfg` (`cfg_name`, `cfg_value`) VALUES ('bAllowPrereleaseUpgr
 ('sDefaultCountry','United States'),
 ('sDefaultState','MO'),
 ('sDirectoryDisclaimer1','Every effort was made to insure the accuracy of this directory.  If there are any errors or omissions, please contact the church office.This directory is for the use of the people of'),
-('sLogLevel','100'),
+('sGeocoderProviders',''),
+('sLogLevel','200'),
 ('sPHPMailerSMTPSecure',''),
 ('sPledgeSummary2','as of'),
 ('sReminderSigner','Elder Joe Smith'),
@@ -198,6 +189,9 @@ INSERT INTO `config_cfg` (`cfg_name`, `cfg_value`) VALUES ('bAllowPrereleaseUpgr
 ('sTaxSigner','Elder Joe Smith'),
 ('sTimeZone','America/Detroit'),
 ('sTwoFASecretKey','ChangeThisToASecureRandomStringBeforeUse');
+
+-- A new install is roles-only. The seeded logins carry V1 permission flags, so the seed keeps the default mode.
+DELETE FROM `config_cfg` WHERE `cfg_name` = 'sAuthorizationMode';
 
 INSERT INTO `deposit_dep` (`dep_ID`, `dep_Date`, `dep_Comment`, `dep_EnteredBy`, `dep_Closed`, `dep_Type`) VALUES (1,'2025-12-13','Sunday offering',NULL,0,'Bank'),
 (2,'2018-02-18','Sunday offering',NULL,0,'Bank'),
@@ -221,8 +215,7 @@ INSERT INTO `deposit_dep` (`dep_ID`, `dep_Date`, `dep_Comment`, `dep_EnteredBy`,
 (21,'2025-12-13','Sunday offering',NULL,0,'Bank');
 
 
-INSERT INTO `donationfund_fun` (`fun_ID`, `fun_Active`, `fun_Name`, `fun_Description`, `fun_Order`, `fun_Category`) VALUES (1,'true','General Fund','General income for the operating budget',1,NULL),
-(2,'true','New Building Fund','',2,NULL),
+INSERT INTO `donationfund_fun` (`fun_ID`, `fun_Active`, `fun_Name`, `fun_Description`, `fun_Order`, `fun_Category`) VALUES (2,'true','New Building Fund','',2,NULL),
 (3,'true','Music Ministry','',3,NULL);
 
 INSERT INTO `email_log_eml` (`eml_ID`, `eml_per_ID`, `eml_fam_ID`, `eml_usr_ID`, `eml_Address`, `eml_Kind`, `eml_Subject`, `eml_Body`, `eml_Status`, `eml_Error`, `eml_MessageID`, `eml_DateSent`, `eml_Batch`, `eml_Attempts`, `eml_NextAttempt`) VALUES (1,2,NULL,1,'mathew.campbell@example.com','composer','Welcome to the choir','<p>Dear Mathew,</p><p>Practice is on Thursdays at 7pm.</p>','sent',NULL,'<seed-1@churchcrm.test>','2026-08-01 10:00:00',NULL,1,NULL),
@@ -240,10 +233,6 @@ INSERT INTO `email_log_eml` (`eml_ID`, `eml_per_ID`, `eml_fam_ID`, `eml_usr_ID`,
 
 INSERT INTO `event_attend` (`attend_id`, `event_id`, `person_id`, `checkin_date`, `checkin_id`, `checkout_date`, `checkout_id`) VALUES (1,3,104,'2017-04-15 17:23:46',26,NULL,NULL);
 
-
-INSERT INTO `event_types` (`type_id`, `type_name`, `type_defstarttime`, `type_defrecurtype`, `type_defrecurDOW`, `type_defrecurDOM`, `type_defrecurDOY`, `type_active`, `type_grpid`) VALUES (1,'Church Service','10:30:00','weekly','Sunday','','2016-01-01',1,NULL),
-(2,'Sunday School','09:30:00','weekly','Sunday','','2016-01-01',1,NULL),
-(3,'Other','00:00:00','none','Sunday','','2016-01-01',1,NULL);
 
 INSERT INTO `eventcountnames_evctnm` (`evctnm_countid`, `evctnm_eventtypeid`, `evctnm_countname`) VALUES (1,1,'Total'),
 (2,1,'Members'),
@@ -268,23 +257,7 @@ INSERT INTO `events_event` (`event_id`, `event_type`, `event_title`, `event_desc
 
 INSERT INTO `family_custom` (`fam_ID`, `c1`, `c2`, `c3`, `c4`) VALUES (4,NULL,NULL,NULL,NULL),
 (10,79,'9999000000','spring',NULL),
-(21,NULL,NULL,NULL,2),
-(22,NULL,NULL,NULL,NULL),
-(24,NULL,NULL,NULL,NULL),
-(25,NULL,NULL,NULL,NULL),
-(26,NULL,NULL,NULL,NULL),
-(27,NULL,NULL,NULL,NULL),
-(28,NULL,NULL,NULL,NULL),
-(29,NULL,NULL,NULL,NULL),
-(31,NULL,NULL,NULL,NULL),
-(32,NULL,NULL,NULL,NULL),
-(34,NULL,NULL,NULL,NULL),
-(36,NULL,NULL,NULL,NULL),
-(38,NULL,NULL,NULL,NULL),
-(40,NULL,NULL,NULL,NULL),
-(41,NULL,NULL,NULL,NULL),
-(43,NULL,NULL,NULL,NULL),
-(44,NULL,NULL,NULL,NULL);
+(21,NULL,NULL,NULL,2);
 
 INSERT INTO `family_custom_master` (`fam_custom_Order`, `fam_custom_Field`, `fam_custom_Name`, `fam_custom_Special`, `fam_custom_FieldSec`, `type_ID`) VALUES (1,'c1','Sponsor',9,1,9),
 (2,'c2','Emergency Phone',NULL,1,11),
@@ -655,61 +628,7 @@ INSERT INTO `groupprop_9` (`per_ID`, `c1`, `c2`) VALUES (47,NULL,NULL),
 INSERT INTO `groupprop_master` (`grp_ID`, `prop_ID`, `prop_Field`, `prop_Name`, `prop_Description`, `type_ID`, `prop_Special`, `prop_PersonDisplay`) VALUES (23,1,'c1','Year Joined','',6,NULL,'false');
 
 
-
-INSERT INTO `list_lst` (`lst_ID`, `lst_OptionID`, `lst_OptionSequence`, `lst_OptionName`) VALUES (1,1,1,'Member'),
-(1,2,2,'Regular Attender'),
-(1,3,3,'Guest'),
-(1,4,5,'Non-Attender (staff)'),
-(1,5,4,'Non-Attender'),
-(2,1,1,'Head of Household'),
-(2,2,2,'Spouse'),
-(2,3,3,'Child'),
-(2,4,4,'Other Relative'),
-(2,5,5,'Non Relative'),
-(3,1,1,'Ministry'),
-(3,2,2,'Team'),
-(3,3,3,'Bible Study'),
-(3,4,4,'Sunday School Class'),
-(3,5,5,'Scouts'),
-(4,1,1,'True / False'),
-(4,2,2,'Date'),
-(4,3,3,'Text Field (50 char)'),
-(4,4,4,'Text Field (100 char)'),
-(4,5,5,'Text Field (Long)'),
-(4,6,6,'Year'),
-(4,7,7,'Season'),
-(4,8,8,'Number'),
-(4,9,9,'Person from Group'),
-(4,10,10,'Money'),
-(4,11,11,'Phone Number'),
-(4,12,12,'Custom Drop-Down List'),
-(5,1,1,'bAll'),
-(5,2,2,'bAdmin'),
-(5,3,3,'bAddRecords'),
-(5,4,4,'bEditRecords'),
-(5,5,5,'bDeleteRecords'),
-(5,7,7,'bManageGroups'),
-(5,8,8,'bFinance'),
-(5,9,9,'bNotes'),
-(6,4,1,'Pre-K'),
-(6,5,2,'Kindergarten'),
-(6,6,3,'1st'),
-(6,7,4,'2nd'),
-(6,8,5,'3rd'),
-(6,9,6,'4th'),
-(6,10,7,'5th'),
-(6,11,8,'6th'),
-(6,12,9,'7th'),
-(6,13,10,'8th'),
-(6,14,11,'9th'),
-(6,15,12,'10th'),
-(6,16,13,'11th'),
-(6,17,14,'12th'),
-(10,1,1,'Teacher'),
-(10,2,2,'Student'),
-(11,1,1,'Member'),
-(12,1,1,'Teacher'),
-(12,2,2,'Student'),
+INSERT INTO `list_lst` (`lst_ID`, `lst_OptionID`, `lst_OptionSequence`, `lst_OptionName`) VALUES (3,5,5,'Scouts'),
 (13,1,1,'Teacher'),
 (13,2,2,'Student'),
 (14,1,1,'Teacher'),
@@ -1307,112 +1226,16 @@ INSERT INTO `person_custom` (`per_ID`, `c1`, `c2`, `c3`, `c4`) VALUES (19,NULL,N
 (88,NULL,NULL,NULL,NULL),
 (104,NULL,NULL,NULL,2),
 (105,NULL,NULL,NULL,NULL),
-(108,NULL,NULL,NULL,NULL),
-(109,NULL,NULL,NULL,NULL),
-(110,NULL,NULL,NULL,NULL),
-(111,NULL,NULL,NULL,NULL),
-(112,NULL,NULL,NULL,NULL),
-(113,NULL,NULL,NULL,NULL),
 (114,NULL,NULL,NULL,NULL),
-(117,NULL,NULL,NULL,NULL),
-(118,NULL,NULL,NULL,NULL),
-(119,NULL,NULL,NULL,NULL),
-(120,NULL,NULL,NULL,NULL),
-(121,NULL,NULL,NULL,NULL),
-(122,NULL,NULL,NULL,NULL),
 (123,NULL,NULL,NULL,NULL),
-(124,NULL,NULL,NULL,NULL),
-(125,NULL,NULL,NULL,NULL),
-(126,NULL,NULL,NULL,NULL),
-(127,NULL,NULL,NULL,NULL),
-(128,NULL,NULL,NULL,NULL),
-(129,NULL,NULL,NULL,NULL),
-(130,NULL,NULL,NULL,NULL),
-(131,NULL,NULL,NULL,NULL),
-(132,NULL,NULL,NULL,NULL),
-(133,NULL,NULL,NULL,NULL),
-(134,NULL,NULL,NULL,NULL),
-(135,NULL,NULL,NULL,NULL),
-(136,NULL,NULL,NULL,NULL),
-(137,NULL,NULL,NULL,NULL),
-(138,NULL,NULL,NULL,NULL),
-(139,NULL,NULL,NULL,NULL),
-(140,NULL,NULL,NULL,NULL),
-(141,NULL,NULL,NULL,NULL),
-(142,NULL,NULL,NULL,NULL),
-(143,NULL,NULL,NULL,NULL),
-(144,NULL,NULL,NULL,NULL),
-(145,NULL,NULL,NULL,NULL),
-(146,NULL,NULL,NULL,NULL),
-(147,NULL,NULL,NULL,NULL),
-(148,NULL,NULL,NULL,NULL),
-(149,NULL,NULL,NULL,NULL),
-(150,NULL,NULL,NULL,NULL),
-(151,NULL,NULL,NULL,NULL),
-(152,NULL,NULL,NULL,NULL),
-(153,NULL,NULL,NULL,NULL),
-(156,NULL,NULL,NULL,NULL),
-(157,NULL,NULL,NULL,NULL),
-(158,NULL,NULL,NULL,NULL),
-(159,NULL,NULL,NULL,NULL),
-(160,NULL,NULL,NULL,NULL),
-(161,NULL,NULL,NULL,NULL),
 (162,NULL,NULL,NULL,NULL),
-(163,NULL,NULL,NULL,NULL),
-(164,NULL,NULL,NULL,NULL),
-(165,NULL,NULL,NULL,NULL),
-(166,NULL,NULL,NULL,NULL),
-(167,NULL,NULL,NULL,NULL),
-(168,NULL,NULL,NULL,NULL),
 (169,NULL,NULL,NULL,NULL),
-(172,NULL,NULL,NULL,NULL),
-(173,NULL,NULL,NULL,NULL),
-(174,NULL,NULL,NULL,NULL),
-(175,NULL,NULL,NULL,NULL),
-(176,NULL,NULL,NULL,NULL),
-(177,NULL,NULL,NULL,NULL),
 (178,NULL,NULL,NULL,NULL),
-(181,NULL,NULL,NULL,NULL),
-(182,NULL,NULL,NULL,NULL),
-(183,NULL,NULL,NULL,NULL),
-(184,NULL,NULL,NULL,NULL),
-(185,NULL,NULL,NULL,NULL),
-(186,NULL,NULL,NULL,NULL),
 (187,NULL,NULL,NULL,NULL),
-(190,NULL,NULL,NULL,NULL),
-(191,NULL,NULL,NULL,NULL),
-(192,NULL,NULL,NULL,NULL),
-(193,NULL,NULL,NULL,NULL),
-(194,NULL,NULL,NULL,NULL),
-(195,NULL,NULL,NULL,NULL),
 (196,NULL,NULL,NULL,NULL),
-(199,NULL,NULL,NULL,NULL),
-(200,NULL,NULL,NULL,NULL),
-(201,NULL,NULL,NULL,NULL),
-(202,NULL,NULL,NULL,NULL),
-(203,NULL,NULL,NULL,NULL),
-(204,NULL,NULL,NULL,NULL),
 (205,NULL,NULL,NULL,NULL),
-(206,NULL,NULL,NULL,NULL),
-(207,NULL,NULL,NULL,NULL),
-(208,NULL,NULL,NULL,NULL),
-(209,NULL,NULL,NULL,NULL),
-(210,NULL,NULL,NULL,NULL),
-(211,NULL,NULL,NULL,NULL),
 (212,NULL,NULL,NULL,NULL),
-(215,NULL,NULL,NULL,NULL),
-(216,NULL,NULL,NULL,NULL),
-(217,NULL,NULL,NULL,NULL),
-(218,NULL,NULL,NULL,NULL),
-(219,NULL,NULL,NULL,NULL),
-(220,NULL,NULL,NULL,NULL),
 (221,NULL,NULL,NULL,NULL),
-(222,NULL,NULL,NULL,NULL),
-(223,NULL,NULL,NULL,NULL),
-(224,NULL,NULL,NULL,NULL),
-(225,NULL,NULL,NULL,NULL),
-(226,NULL,NULL,NULL,NULL),
-(227,NULL,NULL,NULL,NULL),
 (228,NULL,NULL,NULL,NULL);
 
 INSERT INTO `person_custom_master` (`custom_Order`, `custom_Field`, `custom_Name`, `custom_Special`, `custom_FieldSec`, `type_ID`) VALUES (1,'c1','Father of confession',11,2,9),
@@ -1442,9 +1265,8 @@ INSERT INTO `person_custom` (`per_ID`, `c3`, `c5`, `c7`, `c8`) VALUES
 ON DUPLICATE KEY UPDATE `c3`=VALUES(`c3`), `c5`=VALUES(`c5`), `c7`=VALUES(`c7`), `c8`=VALUES(`c8`);
 
 -- Sunday School students (#12101) carry per_grd_ID = age on 1 Sept 2026, the start of the school year; option ID = age (US names, list 6). Students 19+ have no grade option and stay NULL, so the empty state stays covered.
-INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleName`, `per_LastName`, `per_Suffix`, `per_Address1`, `per_Address2`, `per_City`, `per_State`, `per_Zip`, `per_Country`, `per_HomePhone`, `per_WorkPhone`, `per_CellPhone`, `per_Email`, `per_WorkEmail`, `per_BirthMonth`, `per_BirthDay`, `per_BirthYear`, `per_MembershipDate`, `per_DateDeceased`, `per_Gender`, `per_fmr_ID`, `per_cls_ID`, `per_fam_ID`, `per_Envelope`, `per_DateLastEdited`, `per_DateEntered`, `per_EnteredBy`, `per_EditedBy`, `per_FriendDate`, `per_Flags`, `per_Facebook`, `per_Twitter`, `per_LinkedIn`, `per_DateDeactivated`, `per_NeedsReview`, `per_grd_ID`) VALUES (1,NULL,'Church',NULL,'Admin',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0,0,NULL,NULL,0,0,0,0,NULL,NULL,'2004-08-25 18:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(2,'Mr','Mathew','','Campbell','','3259 Daisy Dr','','Denton','AR','','USA','(728)-139-0768','','(003)-025-4087','mathew.campbell@example.com',NULL,6,15,1970,NULL,NULL,1,1,1,1,NULL,NULL,'2009-12-25 07:19:06',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(3,'Mr','Tony','','Campbell','','9889 Lone Wolf Trail','','Worcester','ME','','USA','(221) 294-5282','','(820) 203-5704','tony.wade@example.com','',3,3,1945,NULL,NULL,1,0,2,0,0,'2016-11-19 16:07:39','2006-05-18 08:07:27',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleName`, `per_LastName`, `per_Suffix`, `per_Address1`, `per_Address2`, `per_City`, `per_State`, `per_Zip`, `per_Country`, `per_HomePhone`, `per_WorkPhone`, `per_CellPhone`, `per_Email`, `per_WorkEmail`, `per_BirthMonth`, `per_BirthDay`, `per_BirthYear`, `per_MembershipDate`, `per_DateDeceased`, `per_Gender`, `per_fmr_ID`, `per_cls_ID`, `per_fam_ID`, `per_Envelope`, `per_DateLastEdited`, `per_DateEntered`, `per_EnteredBy`, `per_EditedBy`, `per_FriendDate`, `per_Flags`, `per_Facebook`, `per_Twitter`, `per_LinkedIn`, `per_DateDeactivated`, `per_NeedsReview`, `per_grd_ID`) VALUES (2,'Mr','Mathew','','Campbell','','3259 Daisy Dr','','Denton','AR','','USA','(728)-139-0768','','(003)-025-4087','mathew.campbell@example.com',NULL,6,15,1970,NULL,NULL,1,1,1,1,NULL,NULL,'2009-12-25 07:19:06',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(3,'Mr','Tony','','Campbell','','9889 Lone Wolf Trail','','Worcester','ME','','USA','(221) 294-5282','','(820) 203-5704','tony.wade@example.com','',3,3,1945,NULL,NULL,1,0,2,NULL,0,'2016-11-19 16:07:39','2006-05-18 08:07:27',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (4,'Mr','Darren','','Campbell','','8142 Locust Rd','','Tucson','WV','','USA','(336) 819-5290','','(800) 502-3720','darren.freeman@example.com','',7,23,1910,NULL,NULL,1,4,5,1,0,'2016-11-19 15:39:19','2016-04-03 09:13:02',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (5,'Mr','Albert','','Campbell','','2560 Edwards Rd','','Garland','MT','','USA','(389) 860-7800','','(591) 749-3007','albert.garcia@example.com','',9,9,2013,NULL,NULL,1,3,1,1,0,'2016-11-19 15:39:30','2003-06-23 04:32:34',1,1,NULL,0,NULL,NULL,NULL,NULL,0,12),
 (6,'Mrs','Constance','','Hart','','4878 Valley View Ln','','Grand Rapids','ND','','USA','(042)-989-4488','','(385)-141-5437','constance.hart@example.com',NULL,7,8,1966,NULL,NULL,2,1,1,2,NULL,NULL,'2009-04-13 01:17:12',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
@@ -1468,30 +1290,30 @@ INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleNam
 (24,'Mr','Clyde','','Ray','','6667 Elgin St','','Flint','ID','','USA','(033)-156-6960','','(880)-267-2598','clyde.prescott@example.com',NULL,8,11,2007,NULL,NULL,1,3,2,4,NULL,NULL,'2016-03-23 12:51:45',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (25,'Mrs','Peyton','','Ray','','2168 Daisy Dr','','Ontario','CT','','USA','(872)-942-4541','','(575)-806-0327','peyton.caldwell@example.com',NULL,12,18,2005,NULL,NULL,2,3,2,4,NULL,NULL,'2007-08-08 06:34:24',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (26,'Mr','Paul','','Smith','','5572 Robinson Rd','','Santa Clarita','KY','','USA','(886)-863-1106','','(619)-224-1159','paul.robertson@example.com',NULL,11,21,1983,NULL,NULL,1,1,1,5,NULL,NULL,'2007-09-14 23:32:06',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(27,'Mr','Isaac','','Murry','','4358 W Pecan St','','Columbus','IN','','USA','(094) 366-3908','','(776) 335-5061','isaac.medina@example.com','',7,18,1967,NULL,NULL,1,0,0,0,0,'2016-11-19 15:43:47','2004-09-21 04:59:36',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(27,'Mr','Isaac','','Murry','','4358 W Pecan St','','Columbus','IN','','USA','(094) 366-3908','','(776) 335-5061','isaac.medina@example.com','',7,18,1967,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:43:47','2004-09-21 04:59:36',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (28,'Mr','Rafael','','Dixon','','6730 Mockingbird Hill','','Roanoke','IL','','USA','(449)-349-7865','','(868)-958-9892','rafael.dixon@example.com',NULL,12,4,1990,NULL,NULL,1,1,2,6,NULL,NULL,'2013-07-25 20:18:03',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(29,'Mr','Flenn','','Dixon','','1240 Preston Rd','','Cary','MS','','USA','(003) 336-4322','','(053) 745-5201','flenn.watts@example.com','',10,28,1959,NULL,NULL,1,0,0,0,0,'2016-11-19 15:40:58','2004-03-04 00:12:40',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(29,'Mr','Flenn','','Dixon','','1240 Preston Rd','','Cary','MS','','USA','(003) 336-4322','','(053) 745-5201','flenn.watts@example.com','',10,28,1959,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:40:58','2004-03-04 00:12:40',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (30,'Miss','Kenzi','','Dixon','','8077 Mcclellan Rd','','Lancaster','PA','','USA','(644) 129-3577','','(930) 426-1283','kenzi.fields@example.com','',4,30,2012,NULL,NULL,2,3,2,6,0,'2016-11-19 15:41:11','2014-09-29 01:36:32',1,1,NULL,0,NULL,NULL,NULL,NULL,0,14),
-(31,'Miss','Paula','','Dixon','','5240 Brown Terrace','','Orange','TN','','USA','(306) 612-2729','','(669) 399-3249','paula.rice@example.com','',9,10,1973,NULL,NULL,2,0,0,0,0,'2016-11-19 15:40:40','2007-04-14 04:13:25',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(32,'Mr','Chad','','Dixon','','3902 Robinson Rd','','Fort Worth','AZ','','USA','(933) 231-0313','','(525) 406-0888','chad.fuller@example.com','',2,20,1992,NULL,NULL,1,0,0,0,0,'2016-11-19 15:41:02','2010-07-15 12:40:49',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(33,'Ms','Riley','','Dixon','','2739 E Sandy Lake Rd','','Frederick','AZ','','USA','(601) 891-3110','','(283) 918-7088','riley.reed@example.com','',9,23,1961,NULL,NULL,2,0,0,0,0,'2016-11-19 15:40:43','2006-07-25 23:21:13',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(31,'Miss','Paula','','Dixon','','5240 Brown Terrace','','Orange','TN','','USA','(306) 612-2729','','(669) 399-3249','paula.rice@example.com','',9,10,1973,NULL,NULL,2,0,0,NULL,0,'2016-11-19 15:40:40','2007-04-14 04:13:25',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(32,'Mr','Chad','','Dixon','','3902 Robinson Rd','','Fort Worth','AZ','','USA','(933) 231-0313','','(525) 406-0888','chad.fuller@example.com','',2,20,1992,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:41:02','2010-07-15 12:40:49',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(33,'Ms','Riley','','Dixon','','2739 E Sandy Lake Rd','','Frederick','AZ','','USA','(601) 891-3110','','(283) 918-7088','riley.reed@example.com','',9,23,1961,NULL,NULL,2,0,0,NULL,0,'2016-11-19 15:40:43','2006-07-25 23:21:13',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (34,'Mr','Alvin','','Stewart','','7045 Wycliff Ave','','Gainesville','SD','','USA','(813)-837-2427','','(919)-556-7534','alvin.stewart@example.com',NULL,12,16,1974,NULL,NULL,1,1,1,7,NULL,NULL,'2011-08-17 04:00:29',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(35,'Mr','Shane','','Stewart','','9986 Blossom Hill Rd','','Hayward','KY','','USA','(988) 219-6753','','(271) 473-8298','tony.wade@example.com','',1,16,1951,NULL,NULL,1,0,0,0,0,'2018-01-01 19:25:55','2007-12-26 21:13:22',1,1,NULL,0,NULL,'','',NULL,0,NULL),
-(36,'Miss','Kathryn',NULL,'Robertson',NULL,'7218 E Pecan St',NULL,'Gilbert','NE',NULL,'USA','(109)-946-0677',NULL,'(493)-248-4574','kathryn.robertson@example.com',NULL,1,14,1977,NULL,NULL,2,1,0,0,NULL,NULL,'2015-02-07 16:23:42',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(37,'Mr','Wayne',NULL,'Robertson',NULL,'5100 Bollinger Rd',NULL,'Bridgeport','WV',NULL,'USA','(584)-942-4752',NULL,'(947)-378-9079','wayne.jacobs@example.com',NULL,3,10,1982,NULL,NULL,1,2,0,0,NULL,NULL,'2005-03-04 15:19:32',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(38,'Miss','Mae',NULL,'Robertson',NULL,'5205 Saddle Dr',NULL,'Fort Wayne','PA',NULL,'USA','(572)-934-2319',NULL,'(625)-704-9068','mae.robinson@example.com',NULL,8,19,1979,NULL,NULL,2,3,0,0,NULL,NULL,'2008-10-02 23:33:21',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(39,'Mr','Soham',NULL,'Robertson',NULL,'3619 Daisy Dr',NULL,'San Jose','AL',NULL,'USA','(789)-386-8063',NULL,'(314)-889-8596','soham.vargas@example.com',NULL,10,3,1961,NULL,NULL,1,3,0,0,NULL,NULL,'2003-04-01 17:32:42',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(40,'Mr','Austin',NULL,'Robertson',NULL,'5722 Adams St',NULL,'Rochester','NJ',NULL,'USA','(728)-300-2942',NULL,'(359)-620-0341','austin.chapman@example.com',NULL,7,13,1977,NULL,NULL,1,3,0,0,NULL,NULL,'2015-05-27 00:37:53',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(41,'Mrs','Stella',NULL,'Robertson',NULL,'5862 Brown Terrace',NULL,'Centennial','AK',NULL,'USA','(751)-040-3371',NULL,'(979)-231-1273','stella.steward@example.com',NULL,2,15,1956,NULL,NULL,2,3,0,0,NULL,NULL,'2003-12-11 09:28:32',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(42,'Mr','Clinton',NULL,'Robertson',NULL,'1916 Lone Wolf Trail',NULL,'Glendale','OR',NULL,'USA','(253)-317-5937',NULL,'(954)-007-6834','clinton.black@example.com',NULL,10,20,1969,NULL,NULL,1,3,0,0,NULL,NULL,'2012-03-22 08:26:55',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(35,'Mr','Shane','','Stewart','','9986 Blossom Hill Rd','','Hayward','KY','','USA','(988) 219-6753','','(271) 473-8298','tony.wade@example.com','',1,16,1951,NULL,NULL,1,0,0,NULL,0,'2018-01-01 19:25:55','2007-12-26 21:13:22',1,1,NULL,0,NULL,'','',NULL,0,NULL),
+(36,'Miss','Kathryn',NULL,'Robertson',NULL,'7218 E Pecan St',NULL,'Gilbert','NE',NULL,'USA','(109)-946-0677',NULL,'(493)-248-4574','kathryn.robertson@example.com',NULL,1,14,1977,NULL,NULL,2,1,0,NULL,NULL,NULL,'2015-02-07 16:23:42',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(37,'Mr','Wayne',NULL,'Robertson',NULL,'5100 Bollinger Rd',NULL,'Bridgeport','WV',NULL,'USA','(584)-942-4752',NULL,'(947)-378-9079','wayne.jacobs@example.com',NULL,3,10,1982,NULL,NULL,1,2,0,NULL,NULL,NULL,'2005-03-04 15:19:32',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(38,'Miss','Mae',NULL,'Robertson',NULL,'5205 Saddle Dr',NULL,'Fort Wayne','PA',NULL,'USA','(572)-934-2319',NULL,'(625)-704-9068','mae.robinson@example.com',NULL,8,19,1979,NULL,NULL,2,3,0,NULL,NULL,NULL,'2008-10-02 23:33:21',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(39,'Mr','Soham',NULL,'Robertson',NULL,'3619 Daisy Dr',NULL,'San Jose','AL',NULL,'USA','(789)-386-8063',NULL,'(314)-889-8596','soham.vargas@example.com',NULL,10,3,1961,NULL,NULL,1,3,0,NULL,NULL,NULL,'2003-04-01 17:32:42',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(40,'Mr','Austin',NULL,'Robertson',NULL,'5722 Adams St',NULL,'Rochester','NJ',NULL,'USA','(728)-300-2942',NULL,'(359)-620-0341','austin.chapman@example.com',NULL,7,13,1977,NULL,NULL,1,3,0,NULL,NULL,NULL,'2015-05-27 00:37:53',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(41,'Mrs','Stella',NULL,'Robertson',NULL,'5862 Brown Terrace',NULL,'Centennial','AK',NULL,'USA','(751)-040-3371',NULL,'(979)-231-1273','stella.steward@example.com',NULL,2,15,1956,NULL,NULL,2,3,0,NULL,NULL,NULL,'2003-12-11 09:28:32',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(42,'Mr','Clinton',NULL,'Robertson',NULL,'1916 Lone Wolf Trail',NULL,'Glendale','OR',NULL,'USA','(253)-317-5937',NULL,'(954)-007-6834','clinton.black@example.com',NULL,10,20,1969,NULL,NULL,1,3,0,NULL,NULL,NULL,'2012-03-22 08:26:55',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (43,'Ms','Natalie','','Diaz','','1158 Harrison Ct','','Hialeah','IA','','USA','(613)-399-6088','','(129)-829-3141','natalie.diaz@example.com',NULL,5,26,1970,NULL,NULL,2,1,3,9,NULL,NULL,'2013-04-20 15:01:05',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (44,'Mrs','Rhonda','','Diaz','','7320 Cackson St','','Murrieta','NH','','USA','(169)-598-1721','','(839)-859-9851','rhonda.mcdonalid@example.com',NULL,4,4,1973,NULL,NULL,2,2,3,9,NULL,NULL,'2012-02-09 10:41:53',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (48,'Mr','Kurt','','Diaz','','5324 Adams St','','Richardson','WI','','USA','(284)-936-1476','','(220)-137-4630','kurt.hernandez@example.com',NULL,6,20,2005,NULL,NULL,1,3,3,9,NULL,NULL,'2010-01-07 01:55:34',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (49,'Ms','Lorraine','','Diaz','','4771 Crockett St','','Las Cruces','MA','','USA','(344)-896-8256','','(825)-077-7472','lorraine.craig@example.com',NULL,7,26,2007,NULL,NULL,2,3,3,9,NULL,NULL,'2004-06-21 14:40:43',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (50,'Mrs','Sherri','','Gordon','','1255 Brown Terrace','','Louisville','MI','','USA','(215) 006-0420','','(730) 313-8457','sherri.gordon@example.com','',12,18,1972,NULL,NULL,2,1,2,10,0,'2019-09-11 23:09:35','2004-09-09 18:40:30',1,1,NULL,0,NULL,'','',NULL,0,NULL),
-(51,'Ms','Rebecca','','Gordon','','6049 Lone Wolf Trail','','Fayetteville','VA','','USA','(808) 292-7083','','(134) 378-9433','rebecca.walker@example.com','',11,28,1960,NULL,NULL,2,0,0,0,0,'2016-11-19 15:41:44','2006-11-20 15:07:23',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(51,'Ms','Rebecca','','Gordon','','6049 Lone Wolf Trail','','Fayetteville','VA','','USA','(808) 292-7083','','(134) 378-9433','rebecca.walker@example.com','',11,28,1960,NULL,NULL,2,0,0,NULL,0,'2016-11-19 15:41:44','2006-11-20 15:07:23',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (52,'Mr','Vernon','','Newman','','5427 Stevens Creek Blvd','','Orlando','MN','','USA','(792)-676-7007','','(427)-110-3793','vernon.newman@example.com',NULL,8,24,1961,NULL,NULL,1,1,0,11,NULL,NULL,'2006-10-11 03:51:16',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(53,'Mr','George','','Newman','','9425 Lovers Ln','','Madison','LA','','USA','(321) 940-9019','','(782) 311-7625','george.powell@example.com','',5,5,1988,NULL,NULL,1,0,0,0,0,'2016-11-19 15:43:22','2006-06-21 08:18:13',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(53,'Mr','George','','Newman','','9425 Lovers Ln','','Madison','LA','','USA','(321) 940-9019','','(782) 311-7625','george.powell@example.com','',5,5,1988,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:43:22','2006-06-21 08:18:13',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (54,'Mr','Connor','','Newman','','7304 Parker Rd','','Forney','CA','','USA','(838)-504-2399','','(354)-932-3933','connor.silva@example.com',NULL,5,12,1977,NULL,NULL,1,3,0,11,NULL,NULL,'2006-05-24 17:02:09',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (55,'Mrs','Marie','','Newman','','3717 Lovers Ln','','Hialeah','NE','','USA','(833)-140-7523','','(740)-971-1815','marie.king@example.com',NULL,10,20,1950,NULL,'2021-08-30',2,4,0,11,NULL,NULL,'2015-10-04 01:39:08',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (56,'Mr','Norman','','Newman','','8751 E North St','','Norwalk','TX','','USA','(185)-313-3302','','(936)-644-4251','norman.rice@example.com',NULL,3,9,1970,NULL,NULL,1,4,0,11,NULL,NULL,'2006-07-23 14:13:59',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
@@ -1505,12 +1327,12 @@ INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleNam
 (67,'Miss','Brianna','','Berry','','1931 Edwards Rd','','Riverside','PA','','USA','(174) 272-0341','','(310) 207-4173','brianna.berry@example.com','',10,17,1977,NULL,NULL,2,2,1,14,0,'2016-11-19 15:38:39','2013-10-15 09:25:25',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (68,'Mr','Salvador','','Berry','','1487 W Sherman Dr','','Portland','NJ','','USA','(004) 784-0725','','(696) 118-7224','salvador.robertson@example.com','',11,9,1944,NULL,'2023-02-17',1,1,1,14,0,'2016-11-19 15:38:31','2003-09-29 17:56:26',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (69,'Mr','Salvador','','Berry','','7928 Country Club Rd','','Lincoln','FL','','USA','(873) 186-8043','','(063) 874-1910','salvador.steward@example.com','',11,1,2011,NULL,NULL,1,3,1,14,0,'2016-11-19 15:38:00','2010-10-03 22:37:50',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(70,'Ms','Edith',NULL,'Simmons',NULL,'3395 N Stelling Rd',NULL,'Murrieta','KY',NULL,'USA','(228)-690-1613',NULL,'(602)-815-9891','edith.simmons@example.com',NULL,3,25,1977,NULL,NULL,2,1,0,0,NULL,NULL,'2003-04-25 18:30:46',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(71,'Mr','Dave',NULL,'Simmons',NULL,'7581 Central St',NULL,'Roseville','RI',NULL,'USA','(196)-952-9025',NULL,'(850)-773-0796','dave.bradley@example.com',NULL,2,17,1965,NULL,NULL,1,2,0,0,NULL,NULL,'2013-07-20 08:52:02',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(72,'Mr','Jonathan',NULL,'Simmons',NULL,'4096 Elgin St',NULL,'Saint Paul','OR',NULL,'USA','(267)-764-5383',NULL,'(359)-187-3057','jonathan.holland@example.com',NULL,3,10,1983,NULL,NULL,1,3,0,0,NULL,NULL,'2002-10-01 07:06:30',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(73,'Mr','Allen',NULL,'Simmons',NULL,'5097 Sunset St',NULL,'Belen','CO',NULL,'USA','(084)-776-1439',NULL,'(549)-426-1692','allen.howard@example.com',NULL,12,18,1983,NULL,NULL,1,3,0,0,NULL,NULL,'2006-10-24 06:38:46',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(74,'Mr','Micheal',NULL,'Simmons',NULL,'9703 Harrison Ct',NULL,'Alexandria','MD',NULL,'USA','(025)-038-3863',NULL,'(542)-730-3571','micheal.gordon@example.com',NULL,7,27,1987,NULL,NULL,1,3,0,0,NULL,NULL,'2005-01-21 16:03:19',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(75,'Mr','Kelly',NULL,'Simmons',NULL,'7765 Marsh Ln',NULL,'Oxnard','UT',NULL,'USA','(637)-815-9511',NULL,'(747)-456-7524','kelly.foster@example.com',NULL,12,9,1960,NULL,NULL,1,3,0,0,NULL,NULL,'2008-02-08 09:12:55',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(70,'Ms','Edith',NULL,'Simmons',NULL,'3395 N Stelling Rd',NULL,'Murrieta','KY',NULL,'USA','(228)-690-1613',NULL,'(602)-815-9891','edith.simmons@example.com',NULL,3,25,1977,NULL,NULL,2,1,0,NULL,NULL,NULL,'2003-04-25 18:30:46',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(71,'Mr','Dave',NULL,'Simmons',NULL,'7581 Central St',NULL,'Roseville','RI',NULL,'USA','(196)-952-9025',NULL,'(850)-773-0796','dave.bradley@example.com',NULL,2,17,1965,NULL,NULL,1,2,0,NULL,NULL,NULL,'2013-07-20 08:52:02',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(72,'Mr','Jonathan',NULL,'Simmons',NULL,'4096 Elgin St',NULL,'Saint Paul','OR',NULL,'USA','(267)-764-5383',NULL,'(359)-187-3057','jonathan.holland@example.com',NULL,3,10,1983,NULL,NULL,1,3,0,NULL,NULL,NULL,'2002-10-01 07:06:30',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(73,'Mr','Allen',NULL,'Simmons',NULL,'5097 Sunset St',NULL,'Belen','CO',NULL,'USA','(084)-776-1439',NULL,'(549)-426-1692','allen.howard@example.com',NULL,12,18,1983,NULL,NULL,1,3,0,NULL,NULL,NULL,'2006-10-24 06:38:46',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(74,'Mr','Micheal',NULL,'Simmons',NULL,'9703 Harrison Ct',NULL,'Alexandria','MD',NULL,'USA','(025)-038-3863',NULL,'(542)-730-3571','micheal.gordon@example.com',NULL,7,27,1987,NULL,NULL,1,3,0,NULL,NULL,NULL,'2005-01-21 16:03:19',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(75,'Mr','Kelly',NULL,'Simmons',NULL,'7765 Marsh Ln',NULL,'Oxnard','UT',NULL,'USA','(637)-815-9511',NULL,'(747)-456-7524','kelly.foster@example.com',NULL,12,9,1960,NULL,NULL,1,3,0,NULL,NULL,NULL,'2008-02-08 09:12:55',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (76,'Mr','Leroy','','Larson','','3866 Edwards Rd','','Inglewood','CO','','USA','(663)-858-8880','','(731)-811-2661','leroy.larson@example.com',NULL,3,17,1993,NULL,NULL,1,1,2,16,NULL,NULL,'2016-03-01 14:19:32',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (77,'Ms','Natalie','','Larson','','5739 Hunters Creek Dr','','Charleston','NM','','USA','(209)-144-2421','','(265)-630-7859','natalie.lynch@example.com',NULL,5,23,1977,NULL,NULL,2,2,2,16,NULL,NULL,'2013-07-06 04:09:48',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (78,'Mr','Norman','','Cooper','','1782 Daisy Dr','','Oxnard','GA','','USA','(718) 878-3276','','(912) 550-0265','norman.cooper@example.com','',2,15,1967,NULL,NULL,1,1,1,17,NULL,'2019-09-08 21:43:50','2014-09-26 00:09:54',1,3,NULL,0,NULL,'','',NULL,0,NULL),
@@ -1518,7 +1340,7 @@ INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleNam
 (80,'Miss','Judy','','Cooper','','5515 Lakeshore Rd','','Forney','AZ','','USA','(538) 341-4356','','(784) 554-0404','judy.douglas@example.com','',1,3,2010,NULL,NULL,2,3,1,17,0,'2019-09-08 21:44:06','2015-12-26 15:02:22',1,3,NULL,0,NULL,'','',NULL,0,16),
 (81,'Mrs','Isobel','','Cooper','','9849 Fairview St','','Edgewood','MD','','USA','(375) 417-6951','','(086) 565-1921','isobel.jimenez@example.com','',11,5,2012,NULL,NULL,2,3,1,17,0,'2016-11-19 15:39:54','2008-02-28 11:35:15',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (82,'Mr','Jesse','','Cooper','','4450 Brown Terrace','','Aurora','FL','','USA','(036) 874-8797','','(725) 279-2801','jesse.morales@example.com','',2,20,2014,NULL,NULL,1,3,1,17,0,'2016-11-19 15:39:58','2007-04-24 18:10:43',1,1,NULL,0,NULL,NULL,NULL,NULL,0,12),
-(83,'Ms','Terry','','Cooper','','6299 Daisy Dr','','St. Louis','CT','','USA','(948) 039-8020','','(800) 640-6871','terry.kim@example.com','',9,20,1982,NULL,NULL,2,0,0,0,0,'2016-11-19 15:40:22','2011-10-07 17:53:37',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(83,'Ms','Terry','','Cooper','','6299 Daisy Dr','','St. Louis','CT','','USA','(948) 039-8020','','(800) 640-6871','terry.kim@example.com','',9,20,1982,NULL,NULL,2,0,0,NULL,0,'2016-11-19 15:40:22','2011-10-07 17:53:37',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (84,'Mr','Randall','','Riley','','1403 Avondale Ave','','Scottsdale','ID','','USA','(055)-343-0760','','(217)-027-5703','randall.riley@example.com',NULL,9,10,1982,NULL,NULL,1,1,1,18,NULL,NULL,'2002-04-09 05:31:36',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (85,'Mr','Bernard','','Riley','','6129 Mockingbird Ln','','Portland','SC','','USA','(753)-827-4801','','(367)-872-9300','bernard.shaw@example.com',NULL,5,31,1988,NULL,NULL,1,2,1,18,NULL,NULL,'2015-03-05 07:54:37',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (86,'Ms','Charlene','','Riley','','2764 Mcgowen St','','Van Alstyne','ME','','USA','(351)-644-7769','','(272)-375-0289','charlene.holmes@example.com',NULL,2,24,1994,NULL,NULL,2,4,2,18,NULL,NULL,'2003-02-10 12:19:20',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
@@ -1529,10 +1351,10 @@ INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleNam
 (91,'Mrs','Lydia','','Riley','','5887 Daisy Dr','','Sacramento','MS','','USA','(979)-417-1072','','(082)-882-0459','lydia.beck@example.com',NULL,10,18,2016,NULL,NULL,2,3,2,18,NULL,NULL,'2010-12-30 01:21:15',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (92,'Mr','Bruce','','Kennedy','','9481 Wycliff Ave','','Long Beach','KY','','USA','(306)-408-4342','','(414)-142-2127','bruce.kennedy@example.com',NULL,3,14,1968,NULL,NULL,1,1,1,19,NULL,NULL,'2014-11-23 09:17:25',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (93,'Ms','Katie','','Kennedy','','8164 W Sherman Dr','','Miramar','MA','','USA','(130)-036-3270','','(993)-725-1216','katie.hoffman@example.com',NULL,8,20,1959,NULL,NULL,2,2,1,19,NULL,NULL,'2011-07-16 02:59:16',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(94,'Mr','Rick','','Kennedy','','7581 Country Club Rd','','Vancouver','MN','','USA','(045) 695-1038','','(534) 739-9684','rick.simpson@example.com','',7,25,1983,NULL,NULL,1,0,0,0,0,'2016-11-19 15:42:48','2006-05-25 19:29:47',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(95,'Mrs','Judith','','Kennedy','','2874 Paddock Way','','Anaheim','IA','','USA','(773) 685-8434','','(384) 824-9114','judith.matthews@example.com','',8,1,1978,NULL,NULL,0,0,0,0,0,'2016-11-19 15:42:57','2003-07-08 08:25:48',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(96,'Mr','Curtis','','Kennedy','','8606 Cherry St','','Bernalillo','GA','','USA','(461) 623-8151','','(361) 282-0616','curtis.ross@example.com','',8,5,1976,NULL,NULL,1,0,0,0,0,'2016-11-19 15:43:06','2006-04-08 10:42:12',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(97,'Mr','Erik','','Kennedy','','9277 Pockrus Page Rd','','Detroit','ND','','USA','(867) 583-3910','','(526) 231-1258','erik.mitchell@example.com','',9,25,1964,NULL,NULL,1,0,0,0,0,'2016-11-19 15:43:10','2010-01-28 17:10:25',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(94,'Mr','Rick','','Kennedy','','7581 Country Club Rd','','Vancouver','MN','','USA','(045) 695-1038','','(534) 739-9684','rick.simpson@example.com','',7,25,1983,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:42:48','2006-05-25 19:29:47',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(95,'Mrs','Judith','','Kennedy','','2874 Paddock Way','','Anaheim','IA','','USA','(773) 685-8434','','(384) 824-9114','judith.matthews@example.com','',8,1,1978,NULL,NULL,0,0,0,NULL,0,'2016-11-19 15:42:57','2003-07-08 08:25:48',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(96,'Mr','Curtis','','Kennedy','','8606 Cherry St','','Bernalillo','GA','','USA','(461) 623-8151','','(361) 282-0616','curtis.ross@example.com','',8,5,1976,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:43:06','2006-04-08 10:42:12',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(97,'Mr','Erik','','Kennedy','','9277 Pockrus Page Rd','','Detroit','ND','','USA','(867) 583-3910','','(526) 231-1258','erik.mitchell@example.com','',9,25,1964,NULL,NULL,1,0,0,NULL,0,'2016-11-19 15:43:10','2010-01-28 17:10:25',1,1,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (98,'Mrs','Carrie','','Kennedy','','7713 First Street','','Hayward','FL','','USA','(060)-528-8391','','(465)-239-8937','carrie.knight@example.com',NULL,4,19,1960,NULL,NULL,2,5,5,19,NULL,NULL,'2007-02-16 17:31:50',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (99,'Miss','Amanda','','Black','','4307 Avondale Ave','','Shiloh','CT','','USA','(828)-463-5829','','(207)-736-7509','amanda.black@example.com',NULL,5,18,1966,NULL,NULL,2,1,2,20,NULL,NULL,'2014-05-10 06:07:19',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (100,'Miss','Lena','','Black','','4858 Taylor St','','Manchester','UT','','USA','(747)-292-0200','','(006)-199-3045','lena.walker@example.com',NULL,12,24,1971,NULL,NULL,2,2,2,20,NULL,NULL,'2004-09-29 01:37:47',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
@@ -1542,38 +1364,38 @@ INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleNam
 (105,'','Mary','','Smith','','123 Main St.','','Seattle','WA','98121','US','(206) 555-5555','','','','',3,30,1985,NULL,NULL,1,2,0,21,0,'2021-03-21 17:46:45','2017-04-15 17:20:21',-1,1,NULL,1,'','','',NULL,1,NULL),
 (106,NULL,'Sam','','Smith','','123 Main St.','','Seattle','WA','98121','US','(206) 555-5555','','','',NULL,0,0,NULL,NULL,NULL,1,3,0,21,NULL,NULL,'2017-04-15 17:20:21',-1,0,NULL,0,NULL,NULL,NULL,NULL,1,NULL),
 (107,NULL,'Tony','','Smith','','123 Main St.','','Seattle','WA','98121','US','(206) 555-5555','','','',NULL,0,0,NULL,NULL,NULL,1,3,0,21,NULL,NULL,'2017-04-15 17:20:21',-1,0,NULL,0,NULL,NULL,NULL,NULL,1,NULL),
-(114,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 10:32:31',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(114,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 10:32:31',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
 (115,'Mr','Michael',NULL,'Turner',NULL,'4590 Maple Ave',NULL,'Austin','TX','78701','US','(512) 555-0148','','','michael.turner@example.com',NULL,8,7,1990,NULL,NULL,1,1,0,23,NULL,NULL,'2021-04-25 10:50:12',-1,0,NULL,0,NULL,NULL,NULL,NULL,1,NULL),
 (116,'Mrs','Patricia',NULL,'Turner',NULL,'4590 Maple Ave',NULL,'Austin','TX','78701','US','(512) 555-0148','','','patricia.turner@example.com',NULL,8,7,2000,NULL,NULL,2,2,0,23,NULL,NULL,'2021-04-25 10:50:12',-1,0,NULL,1,NULL,NULL,NULL,NULL,1,NULL),
-(123,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 10:56:50',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(162,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 13:17:35',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(169,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 16:26:33',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(178,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 16:59:38',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(187,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 17:30:35',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(196,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 17:40:34',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(205,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 20:09:02',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(212,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 21:43:48',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(123,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 10:56:50',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(162,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 13:17:35',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(169,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 16:26:33',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(178,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 16:59:38',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(187,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 17:30:35',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(196,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 17:40:34',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(205,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 20:09:02',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(212,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 21:43:48',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
 (213,NULL,'Samuel',NULL,'Morris',NULL,'123 Main St.',NULL,'Kansas City','MO','64106','US','',NULL,NULL,'samuel.morris@example.com',NULL,8,7,1990,NULL,NULL,1,1,0,42,NULL,NULL,'2025-01-01 00:00:00',-1,0,NULL,0,NULL,NULL,NULL,NULL,1,NULL),
 (214,NULL,'Laura',NULL,'Morris',NULL,'123 Main St.',NULL,'Kansas City','MO','64106','US','',NULL,NULL,'laura.morris@example.com',NULL,8,7,2000,NULL,NULL,1,2,0,42,NULL,NULL,'2025-01-01 00:00:00',-1,0,NULL,1,NULL,NULL,NULL,NULL,1,NULL),
-(221,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 21:57:16',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(228,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,0,0,NULL,'2021-04-25 22:50:53',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
-(229,'Ms','Jordan',NULL,'Casey',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'jordan.casey@example.com',NULL,3,15,1994,NULL,NULL,2,0,0,0,NULL,NULL,'2026-07-20 09:15:00',-1,0,NULL,0,NULL,NULL,NULL,NULL,1,NULL),
-(900,'Mr','John','','Plainauth','','','','','','','USA','','','','john.plainauth@example.com',NULL,1,1,1980,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(221,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 21:57:16',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(228,'','Boby','','Hall','','','','Kansas City','MO','','United States','','','','boby@example.com','',12,21,1950,NULL,NULL,1,0,1,NULL,0,NULL,'2021-04-25 22:50:53',3,0,'2021-04-25',0,'','','',NULL,0,NULL),
+(229,'Ms','Jordan',NULL,'Casey',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'jordan.casey@example.com',NULL,3,15,1994,NULL,NULL,2,0,0,NULL,NULL,NULL,'2026-07-20 09:15:00',-1,0,NULL,0,NULL,NULL,NULL,NULL,1,NULL),
+(900,'Mr','John','','Plainauth','','','','','','','USA','','','','john.plainauth@example.com',NULL,1,1,1980,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
 (901,'Ms','Alice','','Noperm','','','','','','','USA','','','','alice.noperm@example.com',NULL,1,1,1985,NULL,NULL,2,1,0,1,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(902,'Mr','Bob','','Teamleader','','','','','','','USA','','','','bob.teamleader@example.com',NULL,1,1,1990,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(903,'Mr','Twofa','','Lockout','','','','','','','USA','','','','twofa.lockout@example.com',NULL,1,1,1990,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(904,'Ms','Grace','','Financeonly','','','','','','','USA','','','','grace.financeonly@example.com',NULL,1,1,1988,NULL,NULL,2,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(905,'Mr','Kyle','','Kioskonly','','','','','','','USA','','','','kyle.kioskonly@example.com',NULL,1,1,1985,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(906,'Mr','Locale','','Admin','','','','','','','USA','','','','locale-admin@churchcrm.test',NULL,1,1,1980,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(907,'Mr','Login','','Lockout','','','','','','','USA','','','','login.lockout@example.com',NULL,1,1,1990,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(910,'Mr','Deceased','','Signin','','','','','','','USA','','','','deceased.user@example.com',NULL,1,1,1980,NULL,'2024-03-01',1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(911,'Mr','Inactive','','Signin','','','','','','','USA','','','','inactive.user@example.com',NULL,1,1,1980,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,'2024-03-01',0,NULL),
-(912,'Mr','Deactivate','','Target','','','','','','','USA','','','','deactivate.target@example.com',NULL,1,1,1980,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(913,'Ms','Ada','','Adminnofinance','','','','','','','USA','','','','ada.admin.nofinance@example.com',NULL,1,1,1985,NULL,NULL,2,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(914,'Mr','Owen','','Allbutfinance','','','','','','','USA','','','','owen.allbutfinance@example.com',NULL,1,1,1986,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(915,'Mr','Evan','','Cleanup','','','','','','','USA','','','','email.cleanup@example.com',NULL,1,1,1986,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(916,'Ms','Paige','','Placesmanager','','','','','','','USA','','','','paige.placesmanager@example.com',NULL,1,1,1988,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
-(917,'Mr','Cory','','Coreadmin','','','','','','','USA','','','','cory.coreadmin@example.com',NULL,1,1,1987,NULL,NULL,1,1,0,0,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL);
+(902,'Mr','Bob','','Teamleader','','','','','','','USA','','','','bob.teamleader@example.com',NULL,1,1,1990,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(903,'Mr','Twofa','','Lockout','','','','','','','USA','','','','twofa.lockout@example.com',NULL,1,1,1990,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(904,'Ms','Grace','','Financeonly','','','','','','','USA','','','','grace.financeonly@example.com',NULL,1,1,1988,NULL,NULL,2,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(905,'Mr','Kyle','','Kioskonly','','','','','','','USA','','','','kyle.kioskonly@example.com',NULL,1,1,1985,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(906,'Mr','Locale','','Admin','','','','','','','USA','','','','locale-admin@churchcrm.test',NULL,1,1,1980,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(907,'Mr','Login','','Lockout','','','','','','','USA','','','','login.lockout@example.com',NULL,1,1,1990,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(910,'Mr','Deceased','','Signin','','','','','','','USA','','','','deceased.user@example.com',NULL,1,1,1980,NULL,'2024-03-01',1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(911,'Mr','Inactive','','Signin','','','','','','','USA','','','','inactive.user@example.com',NULL,1,1,1980,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,'2024-03-01',0,NULL),
+(912,'Mr','Deactivate','','Target','','','','','','','USA','','','','deactivate.target@example.com',NULL,1,1,1980,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(913,'Ms','Ada','','Adminnofinance','','','','','','','USA','','','','ada.admin.nofinance@example.com',NULL,1,1,1985,NULL,NULL,2,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(914,'Mr','Owen','','Allbutfinance','','','','','','','USA','','','','owen.allbutfinance@example.com',NULL,1,1,1986,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(915,'Mr','Evan','','Cleanup','','','','','','','USA','','','','email.cleanup@example.com',NULL,1,1,1986,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(916,'Ms','Paige','','Placesmanager','','','','','','','USA','','','','paige.placesmanager@example.com',NULL,1,1,1988,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL),
+(917,'Mr','Cory','','Coreadmin','','','','','','','USA','','','','cory.coreadmin@example.com',NULL,1,1,1987,NULL,NULL,1,1,0,NULL,NULL,NULL,'2024-01-01 00:00:00',1,0,NULL,0,NULL,NULL,NULL,NULL,0,NULL);
 
 
 INSERT INTO `pledge_plg` (`plg_plgID`, `plg_FamID`, `plg_FYID`, `plg_date`, `plg_amount`, `plg_schedule`, `plg_method`, `plg_comment`, `plg_DateLastEdited`, `plg_EditedBy`, `plg_PledgeOrPayment`, `plg_fundID`, `plg_depID`, `plg_CheckNo`, `plg_Problem`, `plg_scanString`, `plg_aut_ID`, `plg_aut_Cleared`, `plg_aut_ResultID`, `plg_NonDeductible`, `plg_GroupKey`) VALUES (1,13,22,'2018-03-04',30.00,'Once','CASH','','2018-03-04',1,'Payment',1,1,NULL,NULL,'',0,0,0,0.00,'cash|0|13|1|2018-03-04'),
@@ -1595,8 +1417,8 @@ INSERT INTO `pledge_plg` (`plg_plgID`, `plg_FamID`, `plg_FYID`, `plg_date`, `plg
 (17,10,22,'2018-03-04',90.00,'Once','CASH','','2018-03-04',1,'Payment',1,5,NULL,NULL,'',0,0,0,0.00,'cash|0|10|1|2018-03-04'),
 (18,10,22,'2018-03-04',140.00,'Once','CASH','','2018-03-04',1,'Payment',2,5,NULL,NULL,'',0,0,0,0.00,'cash|0|10|1|2018-03-04'),
 (19,10,22,'2018-03-04',95.00,'Once','CASH','','2018-03-04',1,'Payment',3,5,NULL,NULL,'',0,0,0,0.00,'cash|0|10|1|2018-03-04'),
-(20,9,23,'2019-09-19',11.00,'Quarterly','CASH','','2019-09-09',1,'Pledge',1,0,NULL,NULL,'',0,0,0,0.00,'cash|0|9|1|2019-09-19'),
-(21,9,23,'2019-09-19',333.00,'Quarterly','CASH','','2019-09-09',1,'Pledge',2,0,NULL,NULL,'',0,0,0,0.00,'cash|0|9|1|2019-09-19'),
+(20,9,23,'2019-09-19',11.00,'Quarterly','CASH','','2019-09-09',1,'Pledge',1,NULL,NULL,NULL,'',0,0,0,0.00,'cash|0|9|1|2019-09-19'),
+(21,9,23,'2019-09-19',333.00,'Quarterly','CASH','','2019-09-09',1,'Pledge',2,NULL,NULL,NULL,'',0,0,0,0.00,'cash|0|9|1|2019-09-19'),
 (22,NULL,25,'2021-04-25',1000.00,'Once','CHECK','','2021-04-25',1,'Payment',1,5,111,NULL,'',0,0,0,0.00,'111|0|0|1|2021-04-25'),
 (23,NULL,25,'2021-04-25',1000.00,'Once','CHECK','','2021-04-25',1,'Payment',1,5,111,NULL,'',0,0,0,0.00,'111|1|0|1|2021-04-25'),
 (24,NULL,25,'2021-04-25',1000.00,'Once','CHECK','','2021-04-25',1,'Payment',1,5,111,NULL,'',0,0,0,0.00,'111|2|0|1|2021-04-25'),
@@ -1612,24 +1434,17 @@ INSERT INTO `pledge_plg` (`plg_plgID`, `plg_FamID`, `plg_FYID`, `plg_date`, `plg
 (34,NULL,25,'2021-04-25',1000.00,'Once','CHECK','','2021-04-25',1,'Payment',1,5,111,NULL,'',0,0,0,0.00,'111|12|0|1|2021-04-25'),
 (35,20,21,'2017-06-11',200.00,'Once','CHECK','Dinner tickets','2017-06-11',1,'Payment',1,2,2041,NULL,'',0,0,0,50.00,'2041|2|20|1|2017-06-11');
 
-INSERT INTO `property_pro` (`pro_ID`, `pro_Class`, `pro_prt_ID`, `pro_Name`, `pro_Description`, `pro_Prompt`) VALUES (1,'p',1,'Disabled','has a disability.','What is the nature of the disability?'),
-(2,'f',2,'Single Parent','is a single-parent household.',''),
-(3,'g',3,'Youth','is youth-oriented.',''),
-(4,'g',3,'Scouts','',''),
-(5,'f',2,'Home Visit','would like a home visit.','When is a good time?'),
-(6,'p',1,'Dietary Needs','has a dietary need.','What should the kitchen know?'),
-(8,'p',1,'Dietary Needs','has a dietary need.','What should the kitchen know?'),
-(31,'p',1,'Do Not Email','does not receive email.','');
+-- Fixtures on top of the Install.sql properties: a group property, and a second
+-- person property named Allergies so specs can tell ids from names.
+INSERT INTO `property_pro` (`pro_ID`, `pro_Class`, `pro_prt_ID`, `pro_Name`, `pro_Description`, `pro_Prompt`) VALUES (11,'g',3,'Scouts','',''),
+(12,'p',1,'Allergies','has allergies.','Which allergies?');
 
-INSERT INTO `propertytype_prt` (`prt_ID`, `prt_Class`, `prt_Name`, `prt_Description`) VALUES (1,'p','General','General Person Properties'),
-(2,'f','General','General Family Properties'),
-(3,'g','General','General Group Properties');
 
 -- locked.user (7) stays locked until 2100: the hash is SHA-256 of '7'.
 INSERT INTO `rate_limit_rlm` (`rlm_ID`, `rlm_Bucket`, `rlm_KeyHash`, `rlm_Hits`, `rlm_ResetAt`) VALUES (1,'signin.lockout','7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451',1,4102444800);
 
-INSERT INTO `record2property_r2p` (`r2p_pro_ID`, `r2p_record_ID`, `r2p_Value`) VALUES (4,7,''),
-(4,8,''),
+INSERT INTO `record2property_r2p` (`r2p_pro_ID`, `r2p_record_ID`, `r2p_Value`) VALUES (11,7,''),
+(11,8,''),
 (1,59,'N/A'),
 (1,114,'N/A'),
 (1,123,'N/A'),
@@ -1687,7 +1502,6 @@ INSERT INTO `user_settings` (`user_id`, `setting_name`, `setting_value`) VALUES 
 (1,'finance.show.pledges','true'),
 (1,'finance.show.since','2016-01-01'),
 (1,'ui.locale','en_US'),
-(1,'ui.style','skin-red'),
 (1,'ui.table.size','10'),
 (3,'finance.FY','23'),
 (3,'finance.show.payments','0'),
@@ -1702,6 +1516,10 @@ INSERT INTO `user_settings` (`user_id`, `setting_name`, `setting_value`) VALUES 
 (95,'finance.show.since','2016-01-01'),
 (95,'ui.style','skin-blue'),
 (95,'ui.table.size','10');
+
+-- Install.sql ships ui.style=auto for the admin; the seeded admin runs skin-red,
+-- matching usr_Style in user_usr.
+UPDATE `user_settings` SET `setting_value` = 'skin-red' WHERE `user_id` = 1 AND `setting_name` = 'ui.style';
 
 INSERT INTO `user_usr` (`usr_per_ID`, `usr_Password`, `usr_NeedPasswordChange`, `usr_LastLogin`, `usr_LoginCount`, `usr_FailedLogins`, `usr_AddRecords`, `usr_EditRecords`, `usr_DeleteRecords`, `usr_ManageGroups`, `usr_Finance`, `usr_ManageFundraisers`, `usr_ManageMinistries`, `usr_ManageMyMinistries`, `usr_Notes`, `usr_Admin`, `usr_SearchLimit`, `usr_Style`, `usr_showPledges`, `usr_showPayments`, `usr_showSince`, `usr_defaultFY`, `usr_currentDeposit`, `usr_UserName`, `usr_apiKey`, `usr_apiKeyPrefix`, `usr_SearchFamily`, `usr_TwoFactorAuthSecret`, `usr_TwoFactorAuthLastKeyTimestamp`, `usr_TwoFactorAuthRecoveryCodes`, `usr_TwoFactorAuthGracePeriodStart`, `usr_LastPortalActivity`, `usr_PortalCalendarToken`, `usr_PortalCalendarSelection`) VALUES (1,'$2y$12$e3o8rmvWUYdgzUNB/AAMK.pRvT9rwsIZx4wYB0brOmVPB1UL.HA5S',0,'2026-04-10 12:28:02',375,0,0,0,0,0,0,0,0,0,0,1,10,'skin-red',1,1,'2016-01-01',23,1,'Admin','ddf04ab0889e7b84391537fc515223e2981a089e7df9850febcd59e97eeac7de','ajGwpy8P',0,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
 (3,'$2y$12$uWQcp6KU7C4JCTaVH.0hiekfpga36yBVhXG8.M/w9u3MmvHt/NWi2',0,'2025-11-30 02:08:31',2,0,1,1,1,1,1,1,0,1,1,0,10,'skin-yellow-light',0,0,'2016-01-01',26,0,'tony.wade@example.com','f6531bad647de3740fb469cfc0d2686fcf63022215c2b2c468e683d3f587d254','JZJApQ9X',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
@@ -1735,15 +1553,10 @@ INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('admin
 INSERT INTO `user_role_uro` (`uro_usr_ID`, `uro_rol_ID`, `uro_AssignedBy_usr_ID`, `uro_AssignedAt`)
 SELECT 917, `rol_ID`, 1, '2024-01-01 00:00:00' FROM `role_rol` WHERE `rol_Key` = 'administrator';
 
-INSERT INTO `userconfig_ucfg` (`ucfg_per_id`, `ucfg_id`, `ucfg_name`, `ucfg_value`, `ucfg_type`, `ucfg_tooltip`, `ucfg_permission`, `ucfg_cat`) VALUES (0,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
-(0,10,'bAddEvent','0','boolean','Allow user to add new event','FALSE','SECURITY'),
-(1,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
+
+INSERT INTO `userconfig_ucfg` (`ucfg_per_id`, `ucfg_id`, `ucfg_name`, `ucfg_value`, `ucfg_type`, `ucfg_tooltip`, `ucfg_permission`, `ucfg_cat`) VALUES (1,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
 (3,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
 (3,10,'bAddEvent','','boolean','Allow user to add new event','FALSE','SECURITY'),
-(59,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
-(59,10,'bAddEvent','','boolean','Allow user to add new event','FALSE','SECURITY'),
-(76,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
-(76,10,'bAddEvent','','boolean','Allow user to add new event','FALSE','SECURITY'),
 (95,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE',''),
 (95,10,'bAddEvent','','boolean','Allow user to add new event','FALSE','SECURITY'),
 (915,0,'bEmailMailto','1','boolean','User permission to send email via mailto: links','TRUE','');
@@ -1837,7 +1650,7 @@ INSERT INTO `version_ver` (`ver_ID`, `ver_version`, `ver_update_start`, `ver_upd
 (91,'7.7.1','2026-09-19 05:49:02','2026-09-19 05:49:02'),
 (92,'7.8.0','2026-09-26 19:44:44','2026-09-26 19:44:44'),
 (93,'7.8.1','2026-10-10 20:13:31','2026-10-10 20:13:31'),
-(94,'7.8.2','2026-10-18 23:31:54','2026-10-18 23:31:54'),(95,'7.8.3','2026-10-25 17:26:57','2026-10-25 17:26:57'),(96,'7.8.4','2026-11-05 23:50:03','2026-11-05 23:50:03'),(97,'7.8.5','2026-11-12 20:16:14','2026-11-12 20:16:14'),(98,'7.8.6','2026-11-17 02:16:50','2026-11-17 02:16:50'),(99,'7.8.7','2026-11-22 07:29:19','2026-11-22 07:29:19'),(100,'7.8.8','2026-11-23 07:45:53','2026-11-23 07:45:53'),(101,'7.9.0','2026-11-25 21:50:59','2026-11-25 21:50:59'),(102,'7.9.1','2026-12-15 07:40:05','2026-12-15 07:40:05'),(103,'7.9.2','2026-12-22 08:37:14','2026-12-22 08:37:14'),(104,'7.9.3','2026-12-22 23:12:47','2026-12-22 23:12:47');
+(94,'7.8.2','2026-10-18 23:31:54','2026-10-18 23:31:54'),(95,'7.8.3','2026-10-25 17:26:57','2026-10-25 17:26:57'),(96,'7.8.4','2026-11-05 23:50:03','2026-11-05 23:50:03'),(97,'7.8.5','2026-11-12 20:16:14','2026-11-12 20:16:14'),(98,'7.8.6','2026-11-17 02:16:50','2026-11-17 02:16:50'),(99,'7.8.7','2026-11-22 07:29:19','2026-11-22 07:29:19'),(100,'7.8.8','2026-11-23 07:45:53','2026-11-23 07:45:53'),(101,'7.9.0','2026-11-25 21:50:59','2026-11-25 21:50:59'),(102,'7.9.1','2026-12-15 07:40:05','2026-12-15 07:40:05'),(103,'7.9.2','2026-12-22 08:37:14','2026-12-22 08:37:14'),(104,'7.9.3','2026-12-22 23:12:47','2026-12-22 23:12:47'),(105,'7.10.0','2026-12-27 19:25:44','2026-12-27 19:25:44');
 
 -- Keep bulk geocoding fast. All ordinary seed addresses have coordinates so the
 -- dedicated Main Street family below is the only address the batch geocodes.
@@ -1876,8 +1689,31 @@ ON DUPLICATE KEY UPDATE
     `per_fam_ID` = VALUES(`per_fam_ID`),
     `per_DateDeactivated` = NULL;
 
--- Next ids. family_custom and person_custom keep rows past the last family and person, so a
--- counter left at max+1 hands a new family an id that table already holds.
+-- Install.sql ships the seven types with ids 4-7 inactive; the specs use them active.
+UPDATE `important_date_type_idt` SET `idt_Active` = 1 WHERE `idt_ID` IN (4, 5, 6, 7);
+INSERT INTO `person_important_date_pid` (`pid_ID`, `pid_per_ID`, `pid_idt_ID`, `pid_Month`, `pid_Day`, `pid_Year`, `pid_Note`, `pid_DateEntered`, `pid_EnteredBy`, `pid_DateLastEdited`, `pid_EditedBy`) VALUES
+(1,6,1,4,6,1980,'Easter service','2026-11-01 10:00:00',1,NULL,NULL),
+(2,7,1,6,15,1975,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(3,8,2,9,18,2016,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(4,14,1,5,21,NULL,'Year not recorded','2026-11-01 10:00:00',1,NULL,NULL),
+(5,16,3,5,15,2016,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(6,28,5,2,29,2024,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(7,9,2,1,12,2016,'Infant dedication','2026-11-01 10:00:00',1,NULL,NULL),
+(8,10,2,3,8,2015,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(9,18,1,7,19,1975,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(10,21,3,8,24,2015,'Confirmed with the youth class','2026-11-01 10:00:00',1,NULL,NULL),
+(11,26,5,11,2,2005,'Youth retreat','2026-11-01 10:00:00',1,NULL,NULL),
+(12,34,1,12,13,1990,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(13,43,1,3,30,1986,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(14,30,2,1,26,2013,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(15,23,3,12,1,2022,NULL,'2026-11-01 10:00:00',1,NULL,NULL);
+INSERT INTO `family_important_date_fid` (`fid_ID`, `fid_fam_ID`, `fid_idt_ID`, `fid_Month`, `fid_Day`, `fid_Year`, `fid_Note`, `fid_DateEntered`, `fid_EnteredBy`, `fid_DateLastEdited`, `fid_EditedBy`) VALUES
+(1,3,7,10,7,2012,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(2,5,7,3,15,2019,'New home','2026-11-01 10:00:00',1,NULL,NULL),
+(3,9,7,8,3,2021,NULL,'2026-11-01 10:00:00',1,NULL,NULL),
+(4,13,7,12,20,2015,NULL,'2026-11-01 10:00:00',1,NULL,NULL);
+
+-- Next ids preserve the established fixture allocation.
 ALTER TABLE `calendars` AUTO_INCREMENT = 95;
 ALTER TABLE `donateditem_di` AUTO_INCREMENT = 11;
 ALTER TABLE `fundraiser_fr` AUTO_INCREMENT = 8;
@@ -1889,10 +1725,12 @@ ALTER TABLE `events_event` AUTO_INCREMENT = 5;
 ALTER TABLE `event_attend` AUTO_INCREMENT = 3;
 ALTER TABLE `family_fam` AUTO_INCREMENT = 46;
 ALTER TABLE `group_grp` AUTO_INCREMENT = 50;
+ALTER TABLE `important_date_type_idt` AUTO_INCREMENT = 8;
+ALTER TABLE `person_important_date_pid` AUTO_INCREMENT = 16;
+ALTER TABLE `family_important_date_fid` AUTO_INCREMENT = 5;
 ALTER TABLE `menu_links` AUTO_INCREMENT = 4;
 ALTER TABLE `pledge_plg` AUTO_INCREMENT = 36;
 ALTER TABLE `propertytype_prt` AUTO_INCREMENT = 5;
-ALTER TABLE `property_pro` AUTO_INCREMENT = 32;
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

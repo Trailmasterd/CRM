@@ -42,38 +42,21 @@ class SystemService
     {
         try {
             return Propel::getServiceContainer()->getConnection()->getAttribute(PDO::ATTR_SERVER_VERSION);
-        } catch (\Exception $exc) {
+        } catch (\Exception) {
             return 'Could not obtain DB Server Version';
         }
     }
 
     public static function getPrerequisiteStatus(): string
     {
-        if (AppIntegrityService::arePrerequisitesMet()) {
+        $unmet = AppIntegrityService::getUnmetPrerequisites(includeSoft: true);
+        if ($unmet === []) {
             return 'All Prerequisites met';
         }
-
-        $unmet = AppIntegrityService::getUnmetPrerequisites();
 
         $unmetNames = array_map(fn (Prerequisite $o): string => $o->getName(), $unmet);
 
         return 'Missing Prerequisites: ' . json_encode(array_values($unmetNames));
-    }
-
-    private static function isTimerThresholdExceeded(string $LastTime, int $ThresholdHours): bool
-    {
-        if (empty($LastTime)) {
-            return true;
-        }
-        $tz = DateTimeUtils::getConfiguredTimezone();
-        $now = new \DateTime('now', $tz);  //get the current time
-        $previous = \DateTime::createFromFormat(SystemConfig::getValue('sDateFilenameFormat'), $LastTime, $tz); // get a DateTime object for the last time a backup was done.
-        if ($previous === false) {
-            return true;
-        }
-        $diff = abs($now->getTimestamp() - $previous->getTimestamp()) / 60 / 60;
-
-        return $diff >= $ThresholdHours;
     }
 
     /**
@@ -86,7 +69,7 @@ class SystemService
      * the same order it sorts chronologically, which is what lets the rate-limit
      * claim below be a single conditional UPDATE.
      */
-    private const TIMER_JOBS_TIMESTAMP_FORMAT = 'Y-m-d H:i:s';
+    private const string TIMER_JOBS_TIMESTAMP_FORMAT = 'Y-m-d H:i:s';
 
     /**
      * Run the scheduled ("timer") jobs.
@@ -229,7 +212,7 @@ class SystemService
                 $config->setName(self::TIMER_JOBS_LAST_RUN_CONFIG);
                 $config->setValue($nowString);
                 $config->save();
-            } catch (PropelException $e) {
+            } catch (PropelException) {
                 // Another request inserted the marker between our read and our
                 // write; it is running the jobs, so we stand down.
                 LoggerUtils::getAppLogger()->debug('Another request claimed the timer-job run first');
@@ -373,9 +356,8 @@ class SystemService
         // return the smallest of them, this defines the real limit
         if ($humanFormat) {
             return SystemService::humanFilesize(min($max_upload, $max_post, $memory_limit));
-        } else {
-            return min($max_upload, $max_post, $memory_limit);
         }
+        return min($max_upload, $max_post, $memory_limit);
     }
 
     public static function getMemoryLimitMb(): float
@@ -402,9 +384,8 @@ class SystemService
         if ($unit) {
             // Find the position of the unit in the ordered string which is the power of magnitude to multiply a kilobyte by.
             return round($size * 1024 ** stripos('bkmgtpezy', $unit[0]));
-        } else {
-            return round($size);
         }
+        return round($size);
     }
 
     public static function humanFilesize(float $bytes, $decimals = 2): string

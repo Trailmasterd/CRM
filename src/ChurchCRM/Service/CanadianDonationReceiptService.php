@@ -53,11 +53,11 @@ class CanadianDonationReceiptService
 {
     public const TEMPLATE_VERSION = 'ca-receipt-2';
 
-    private const KEY_PATTERN = '/^[A-Za-z0-9-]{16,64}$/D';
-    private const EVENT_DETAIL_LIMIT = 500;
+    private const string KEY_PATTERN = '/^[A-Za-z0-9-]{16,64}$/D';
+    private const int EVENT_DETAIL_LIMIT = 500;
 
     /** Every person id the register records, by table, in the order receipt writers lock those tables. */
-    private const ACTOR_COLUMNS = [
+    private const array ACTOR_COLUMNS = [
         [CanadianDonationReceiptYearQuery::class, 'Year', ['ReconciledBy']],
         [CanadianDonationReceiptQuery::class, 'Id', ['PreparedBy', 'IssuedBy', 'CancelledBy']],
         [CanadianDonationReceiptEventQuery::class, 'Id', ['ActorPerId']],
@@ -86,16 +86,25 @@ class CanadianDonationReceiptService
      *
      * @return string[]
      */
-    public static function conflicts(int $familyId, int $year, array $payments, ?int $ignoreReceiptId = null): array
+    public static function conflicts(int $familyId, int $year, array $payments, ?int $ignoreReceiptId = null, ?ConnectionInterface $con = null): array
     {
         $problems = [];
-        $annual = CanadianDonationReceiptQuery::create()->filterByActiveAnnualKey(self::annualKey($familyId, $year))->findOne();
-        if ($annual !== null && $annual->getId() !== $ignoreReceiptId) {
+        $annualQuery = CanadianDonationReceiptQuery::create()
+            ->filterByFamId($familyId)
+            ->filterByYear($year)
+            ->filterByKind(CanadianDonationReceipt::KIND_ANNUAL)
+            ->filterByState(CanadianDonationReceipt::STATE_CANCELLED, Criteria::NOT_EQUAL)
+            ->orderById();
+        if ($ignoreReceiptId !== null) {
+            $annualQuery->filterById($ignoreReceiptId, Criteria::NOT_EQUAL);
+        }
+        $annual = $annualQuery->findOne($con);
+        if ($annual !== null) {
             $problems[] = sprintf(gettext('This family already has receipt No. %s for this year. To add or correct gifts, replace that receipt from the receipt register.'), $annual->getSerial());
         }
         $ids = array_map(static fn (Pledge $payment): int => (int) $payment->getId(), $payments);
         if ($ids !== []) {
-            $covered = CanadianDonationReceiptSourceQuery::create()->filterByActivePledgeId($ids, Criteria::IN)->find();
+            $covered = CanadianDonationReceiptSourceQuery::create()->filterByActivePledgeId($ids, Criteria::IN)->find($con);
             foreach ($covered as $source) {
                 if ($source->getReceiptId() !== $ignoreReceiptId && $source->getReceiptId() !== $annual?->getId()) {
                     $problems[] = sprintf(gettext('A payment is already on receipt No. %s.'), $source->getReceipt()->getSerial());
@@ -104,7 +113,7 @@ class CanadianDonationReceiptService
         }
         $imports = CanadianDonationReceiptQuery::create()->filterByFamId($familyId)->filterByYear($year)
             ->filterByOrigin(CanadianDonationReceipt::ORIGIN_IMPORTED)->filterByKind(CanadianDonationReceipt::KIND_INDIVIDUAL)
-            ->filterByState(CanadianDonationReceipt::STATE_ISSUED)->find();
+            ->filterByState(CanadianDonationReceipt::STATE_ISSUED)->find($con);
         foreach ($imports as $import) {
             if ($import->getId() !== $ignoreReceiptId && self::needsMatching($import)) {
                 $problems[] = sprintf(gettext('Receipt No. %s covers gifts that were not in ChurchCRM when it was imported. Match them to their payments on that receipt before issuing another receipt for this year.'), $import->getSerial());
@@ -127,10 +136,15 @@ class CanadianDonationReceiptService
         if ($familyIds === []) {
             return $receipts;
         }
-        $keys = array_map(static fn (int $familyId): string => self::annualKey($familyId, $year), $familyIds);
-        foreach (CanadianDonationReceiptQuery::create()->filterByActiveAnnualKey($keys, Criteria::IN)->filterByState(CanadianDonationReceipt::STATE_ISSUED)->find() as $receipt) {
+        $query = CanadianDonationReceiptQuery::create()
+            ->filterByFamId($familyIds, Criteria::IN)
+            ->filterByYear($year)
+            ->filterByKind(CanadianDonationReceipt::KIND_ANNUAL)
+            ->filterByState(CanadianDonationReceipt::STATE_ISSUED)
+            ->orderById();
+        foreach ($query->find() as $receipt) {
             if ($receipt->getId() !== $ignoreReceiptId) {
-                $receipts[(int) $receipt->getFamId()] = ['id' => (int) $receipt->getId(), 'serial' => (string) $receipt->getSerial(), 'grossCents' => (int) $receipt->getGrossCents()];
+                $receipts[(int) $receipt->getFamId()] ??= ['id' => (int) $receipt->getId(), 'serial' => (string) $receipt->getSerial(), 'grossCents' => (int) $receipt->getGrossCents()];
             }
         }
 
@@ -164,7 +178,7 @@ class CanadianDonationReceiptService
         $year = (int) $receipt->getYear();
         $payments = iterator_to_array(PledgeQuery::create()->filterForTaxReport($year . '-01-01', $year . '-12-31', [], [$familyId])->find());
         $ids = array_map(static fn (Pledge $payment): int => (int) $payment->getId(), $payments);
-        $covered = $ids === [] ? [] : array_map('intval', CanadianDonationReceiptSourceQuery::create()->filterByActivePledgeId($ids, Criteria::IN)->select(['ActivePledgeId'])->find()->getData());
+        $covered = $ids === [] ? [] : array_map(intval(...), CanadianDonationReceiptSourceQuery::create()->filterByActivePledgeId($ids, Criteria::IN)->select(['ActivePledgeId'])->find()->getData());
 
         return array_values(array_filter($payments, static fn (Pledge $payment): bool => !in_array((int) $payment->getId(), $covered, true)));
     }
@@ -178,7 +192,7 @@ class CanadianDonationReceiptService
      */
     public static function matchGifts(int $receiptId, array $paymentIds, bool $noneMatch): CanadianDonationReceipt
     {
-        $paymentIds = array_values(array_unique(array_map('intval', $paymentIds)));
+        $paymentIds = array_values(array_unique(array_map(intval(...), $paymentIds)));
         if ($paymentIds === [] && !$noneMatch) {
             throw new InvalidArgumentException(gettext('Choose the payments this receipt covered, or confirm that none of them are on it.'));
         }
@@ -207,7 +221,7 @@ class CanadianDonationReceiptService
             });
         } catch (\Propel\Runtime\Exception\PropelException $error) {
             if (self::isDuplicate($error)) {
-                throw new InvalidArgumentException(gettext('That receipt number, family-year or payment is already on an active receipt in the register.'));
+                throw new InvalidArgumentException(gettext('That receipt number, family-year or payment is already on an active receipt in the register.'), previous: $error);
             }
             throw $error;
         }
@@ -261,7 +275,7 @@ class CanadianDonationReceiptService
             if ($problems !== []) {
                 throw new InvalidArgumentException(implode(' ', $problems));
             }
-            $batch = GivingStatementService::canadianBatch(['family' => array_map('strval', $remaining)] + $input);
+            $batch = GivingStatementService::canadianBatch(['family' => array_map(strval(...), $remaining)] + $input);
             foreach ($batch['families'] as $familyId => $family) {
                 $results[$familyId] = ['familyId' => $familyId, 'name' => $family['family']->getName()] + self::issueFamily($batch, $familyId, $key($familyId));
             }
@@ -276,6 +290,7 @@ class CanadianDonationReceiptService
      * The old receipt stays active until the new one is stored, then both switch
      * in one transaction.
      *
+     * @param array<string, mixed> $input
      * @return array{ok: bool, repeated: bool, receiptId: ?int, serial: ?string, message: string}
      */
     public static function replace(int $receiptId, array $input, string $idempotencyKey): array
@@ -401,6 +416,7 @@ class CanadianDonationReceiptService
      * never reused and the payments it covers are never receipted again.
      *
      * @param int[] $paymentIds
+     * @param array<string, mixed> $input
      */
     public static function import(array $input, array $paymentIds, ?string $pdf, string $idempotencyKey): CanadianDonationReceipt
     {
@@ -449,7 +465,7 @@ class CanadianDonationReceiptService
         foreach (PledgeQuery::create()->filterForTaxReport($year . '-01-01', $year . '-12-31', [], [(int) $family->getId()])->find() as $payment) {
             $available[(int) $payment->getId()] = $payment;
         }
-        foreach (array_unique(array_map('intval', $paymentIds)) as $id) {
+        foreach (array_unique(array_map(intval(...), $paymentIds)) as $id) {
             if (!isset($available[$id])) {
                 throw new InvalidArgumentException(gettext('Choose only payments of this family in the gift year.'));
             }
@@ -469,6 +485,18 @@ class CanadianDonationReceiptService
 
         try {
             return self::atomically(function (ConnectionInterface $con) use ($serial, $family, $year, $kind, $name, $snapshot, $cents, $issueDate, $active, $cancelReason, $stored, $key, $evidence, $payments, $outsideLedger): CanadianDonationReceipt {
+                if (
+                    $active
+                    && $kind === CanadianDonationReceipt::KIND_ANNUAL
+                    && CanadianDonationReceiptQuery::create()
+                        ->filterByFamId((int) $family->getId())
+                        ->filterByYear($year)
+                        ->filterByKind(CanadianDonationReceipt::KIND_ANNUAL)
+                        ->filterByState(CanadianDonationReceipt::STATE_CANCELLED, Criteria::NOT_EQUAL)
+                        ->exists($con)
+                ) {
+                    throw new InvalidArgumentException(gettext('That receipt number, family-year or payment is already on an active receipt in the register.'));
+                }
                 $now = new \DateTimeImmutable();
                 $actor = FinanceAuditService::currentActorId();
                 $receipt = (new CanadianDonationReceipt())
@@ -493,7 +521,7 @@ class CanadianDonationReceiptService
             }, (int) $family->getId());
         } catch (\Propel\Runtime\Exception\PropelException $error) {
             if (self::isDuplicate($error)) {
-                throw new InvalidArgumentException(gettext('That receipt number, family-year or payment is already on an active receipt in the register.'));
+                throw new InvalidArgumentException(gettext('That receipt number, family-year or payment is already on an active receipt in the register.'), previous: $error);
             }
             throw $error;
         }
@@ -744,7 +772,7 @@ class CanadianDonationReceiptService
                 @$zip->close();
             }
             self::removeExport($path, $staging);
-            throw new RuntimeException(gettext('The receipt register export could not be created. No backup was made.'));
+            throw new RuntimeException(gettext('The receipt register export could not be created. No backup was made.'), previous: $error);
         }
         self::removeExport(null, $staging);
         try {
@@ -825,7 +853,7 @@ class CanadianDonationReceiptService
             fputcsv($csv, array_map($cell, [
                 $receipt->getSerial(), $receipt->getYear(), $receipt->getFamId(), $receipt->getDonorName(), $receipt->getKind(), $receipt->getOrigin(),
                 $receipt->getRevision(), $receipt->getState(), $receipt->getIssueDate('Y-m-d'), $receipt->getGrossCents(), $receipt->getEligibleCents(),
-                $serials[$receipt->getReplacesId()] ?? '', $receipt->getCancelReason(), $receipt->getPdfRef(), $receipt->getPdfSha256(),
+                $serials[$receipt->getReplacesId() ?? 0] ?? '', $receipt->getCancelReason(), $receipt->getPdfRef(), $receipt->getPdfSha256(),
             ]), ',', '"', '');
             if ($receipt->hasRetainedOriginal()) {
                 $copy = $staging . '/' . $receipt->getId() . '.pdf';
@@ -844,7 +872,7 @@ class CanadianDonationReceiptService
         $events = fopen('php://temp', 'w+');
         fputcsv($events, ['id', 'receipt', 'year', 'date', 'actor', 'action', 'detail', 'data'], ',', '"', '');
         foreach ($rows['events'] as $event) {
-            fputcsv($events, array_map($cell, [$event->getId(), $serials[$event->getReceiptId()] ?? '', $event->getYear(), $event->getDate('Y-m-d H:i:s'), $event->getActorPerId(), $event->getAction(), self::eventText($event), $event->getDetail()]), ',', '"', '');
+            fputcsv($events, array_map($cell, [$event->getId(), $serials[$event->getReceiptId() ?? 0] ?? '', $event->getYear(), $event->getDate('Y-m-d H:i:s'), $event->getActorPerId(), $event->getAction(), self::eventText($event), $event->getDetail()]), ',', '"', '');
         }
         rewind($events);
         $add($zip->addFromString('events.csv', (string) stream_get_contents($events)));
@@ -984,6 +1012,73 @@ class CanadianDonationReceiptService
     }
 
     /**
+     * Re-points every Canadian receipt of a merged duplicate family onto the
+     * kept family inside the merge transaction. Keeps annual lookup keys
+     * consistent when the winner has no active annual receipt for that year,
+     * and clears the moved receipt's active annual key when both families
+     * already hold one so both receipts stay on the winner without violating
+     * uniqueness.
+     *
+     * @return list<string> serials of moved receipts, ordered by receipt id
+     */
+    public static function mergeFamilyReceipts(int $duplicateFamilyId, int $winnerFamilyId, int $actorPersonId, ConnectionInterface $con): array
+    {
+        FinanceAuditService::lockActor($actorPersonId, $con);
+        $duplicateReceipts = CanadianDonationReceiptQuery::create()
+            ->filterByFamId($duplicateFamilyId)
+            ->orderById()
+            ->lockForUpdate()
+            ->find($con);
+        if ($duplicateReceipts->count() === 0) {
+            return [];
+        }
+
+        $claimedYears = [];
+        foreach (
+            CanadianDonationReceiptQuery::create()
+                ->filterByFamId($winnerFamilyId)
+                ->filterByKind(CanadianDonationReceipt::KIND_ANNUAL)
+                ->filterByState(CanadianDonationReceipt::STATE_CANCELLED, Criteria::NOT_EQUAL)
+                ->lockForUpdate()
+                ->select(['Year'])
+                ->find($con) as $year
+        ) {
+            $claimedYears[(int) $year] = true;
+        }
+
+        $movedIds = [];
+        $serials = [];
+        foreach ($duplicateReceipts as $receipt) {
+            $update = ['FamId' => $winnerFamilyId];
+            if ($receipt->getActiveAnnualKey() !== null) {
+                $year = (int) $receipt->getYear();
+                if (!isset($claimedYears[$year])) {
+                    $update['ActiveAnnualKey'] = self::annualKey($winnerFamilyId, $year);
+                    $claimedYears[$year] = true;
+                } else {
+                    $update['ActiveAnnualKey'] = null;
+                }
+            }
+            CanadianDonationReceiptQuery::create()->filterById($receipt->getId())->update($update, $con);
+            $movedIds[] = (int) $receipt->getId();
+            $serials[] = (string) $receipt->getSerial();
+        }
+
+        foreach (array_chunk($movedIds, 50) as $chunk) {
+            self::log(
+                'family_merge',
+                null,
+                ['from' => $duplicateFamilyId, 'to' => $winnerFamilyId, 'moved' => count($chunk), 'receiptIds' => $chunk],
+                $con,
+                null,
+                $actorPersonId
+            );
+        }
+
+        return $serials;
+    }
+
+    /**
      * @param class-string $queryClass
      * @param string[] $columns
      */
@@ -1040,7 +1135,10 @@ class CanadianDonationReceiptService
         return CurrencyFormatter::format($cents / 100);
     }
 
-    /** @return array{ok: bool, repeated: bool, receiptId: ?int, serial: ?string, message: string} */
+    /**
+     * @param array<string, mixed> $batch
+     * @return array{ok: bool, repeated: bool, receiptId: ?int, serial: ?string, message: string}
+     */
     private static function issueFamily(array $batch, int $familyId, string $key): array
     {
         $existing = CanadianDonationReceiptQuery::create()->filterByIdempotencyKey($key)->findOne();
@@ -1056,7 +1154,7 @@ class CanadianDonationReceiptService
                 if ($existing !== null) {
                     return $existing;
                 }
-                $conflicts = self::conflicts($familyId, $batch['year'], $batch['families'][$familyId]['payments']);
+                $conflicts = self::conflicts($familyId, $batch['year'], $batch['families'][$familyId]['payments'], null, $con);
                 if ($conflicts !== []) {
                     throw new InvalidArgumentException(implode(' ', $conflicts));
                 }
@@ -1084,6 +1182,8 @@ class CanadianDonationReceiptService
      * Reserves the serial and writes the prepared row and its coverage. A
      * replacement holds no active coverage until it is issued, because its
      * predecessor keeps it until then.
+     *
+     * @param array<string, mixed> $batch
      */
     private static function prepare(array $batch, int $familyId, array $snapshot, string $key, ConnectionInterface $con, ?CanadianDonationReceipt $replaces = null, ?string $reason = null): CanadianDonationReceipt
     {
@@ -1155,7 +1255,10 @@ class CanadianDonationReceiptService
                     }
                     self::markCancelled($old, $reason, $con);
                     self::log('replace', $old, ['by' => $current->getSerial()], $con);
-                    $current->setActiveAnnualKey(self::annualKey((int) $current->getFamId(), (int) $current->getYear()));
+                    $annualKey = self::annualKey((int) $current->getFamId(), (int) $current->getYear());
+                    if (!CanadianDonationReceiptQuery::create()->filterByActiveAnnualKey($annualKey)->filterById($current->getId(), Criteria::NOT_EQUAL)->exists($con)) {
+                        $current->setActiveAnnualKey($annualKey);
+                    }
                     foreach (CanadianDonationReceiptSourceQuery::create()->filterByReceiptId($current->getId())->find($con) as $source) {
                         $source->setActivePledgeId($source->getPledgeId())->save($con);
                     }
@@ -1191,7 +1294,7 @@ class CanadianDonationReceiptService
      */
     private static function failed(CanadianDonationReceipt $receipt, Throwable $error, ?string $storedRef): array
     {
-        LoggerUtils::getAppLogger()->error('Canadian receipt ' . $receipt->getSerial() . ' could not be issued', ['exception' => $error]);
+        LoggerUtils::getAppLogger()->error('Canadian receipt could not be issued', ['serial' => $receipt->getSerial(), 'exception' => $error]);
         $message = $error instanceof RuntimeException || $error instanceof InvalidArgumentException ? $error->getMessage() : gettext('The receipt could not be rendered or stored.');
         $cancelled = false;
         try {
@@ -1206,7 +1309,7 @@ class CanadianDonationReceiptService
                 return $current;
             });
         } catch (Throwable $cancelError) {
-            LoggerUtils::getAppLogger()->error('Prepared Canadian receipt ' . $receipt->getSerial() . ' could not be cancelled after a failure', ['exception' => $cancelError]);
+            LoggerUtils::getAppLogger()->error('Prepared Canadian receipt could not be cancelled after a failure', ['serial' => $receipt->getSerial(), 'exception' => $cancelError]);
 
             return self::unrecorded($receipt);
         }
@@ -1310,6 +1413,9 @@ class CanadianDonationReceiptService
         return Bootstrapper::inChurchLocale(static fn (): array => self::buildSnapshot($batch, $familyId));
     }
 
+    /**
+     * @param array<string, mixed> $batch
+     */
     private static function buildSnapshot(array $batch, int $familyId): array
     {
         $family = $batch['families'][$familyId];
@@ -1350,6 +1456,9 @@ class CanadianDonationReceiptService
         ];
     }
 
+    /**
+     * @param array<string, mixed> $snapshot
+     */
     private static function scheduleCents(array $snapshot): int
     {
         return array_sum(array_map(static fn (array $row): int => (int) $row['cents'], $snapshot['schedule'] ?? []));
@@ -1375,6 +1484,8 @@ class CanadianDonationReceiptService
     /**
      * Template data for official receipts, read only from the snapshots, so a
      * receipt prints what was reviewed and not the current settings.
+     *
+     * @param array<int, mixed> $entries
      */
     private static function document(array $entries, bool $draft, ?string $signature): array
     {
@@ -1423,7 +1534,11 @@ class CanadianDonationReceiptService
         ];
     }
 
-    /** An amount in the currency format frozen in the snapshot, so a receipt never prints a later setting. */
+    /**
+     * An amount in the currency format frozen in the snapshot, so a receipt never prints a later setting.
+     *
+     * @param array<string, mixed> $snapshot
+     */
     private static function money(int $cents, array $snapshot): string
     {
         $currency = $snapshot['currency'] ?? null;
@@ -1435,7 +1550,11 @@ class CanadianDonationReceiptService
         return $currency['position'] === 'after' ? $number . "\u{00A0}" . $currency['symbol'] : $currency['symbol'] . "\u{00A0}" . $number;
     }
 
-    /** Events keep their facts as data, so History reads in each user's language. */
+    /**
+     * Events keep their facts as data, so History reads in each user's language.
+     *
+     * @param array<string, mixed> $data
+     */
     private static function log(string $action, ?CanadianDonationReceipt $receipt, array $data = [], ?ConnectionInterface $con = null, ?int $year = null, ?int $actorPersonId = null): void
     {
         if (isset($data['reason'])) {
@@ -1494,6 +1613,7 @@ class CanadianDonationReceiptService
                 : sprintf(gettext('Register exported: %1$s, %2$s.'), ...self::exportCounts($data)),
             'restore' => sprintf(gettext('Originals restored: %1$d; already intact: %2$d; rejected: %3$d; not in the file: %4$d.'), (int) ($data['restored'] ?? 0), (int) ($data['intact'] ?? 0), (int) ($data['rejected'] ?? 0), (int) ($data['absent'] ?? 0)),
             'merge' => sprintf(ngettext('Person #%2$d was merged into person #%3$d: %1$d receipt action now names the person kept.', 'Person #%2$d was merged into person #%3$d: %1$d receipt actions now name the person kept.', $moved), $moved, (int) ($data['from'] ?? 0), (int) ($data['to'] ?? 0)),
+            'family_merge' => sprintf(ngettext('Family #%2$d was merged into family #%3$d: %1$d receipt moved to the kept family.', 'Family #%2$d was merged into family #%3$d: %1$d receipts moved to the kept family.', $moved), $moved, (int) ($data['from'] ?? 0), (int) ($data['to'] ?? 0)),
             default => (string) $event->getDetail(),
         };
     }
@@ -1501,6 +1621,7 @@ class CanadianDonationReceiptService
     /**
      * The receipt and original counts of a register export, each in its own plural form.
      *
+     * @param array<string, mixed> $data
      * @return array{0: string, 1: string}
      */
     private static function exportCounts(array $data): array

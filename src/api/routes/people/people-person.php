@@ -11,10 +11,9 @@ use ChurchCRM\model\ChurchCRM\Note;
 use ChurchCRM\Service\DirectoryListingService;
 use ChurchCRM\Service\FamilyStatusService;
 use ChurchCRM\model\ChurchCRM\Person;
-use ChurchCRM\Plugin\Hook\HookManager;
-use ChurchCRM\Plugin\Hooks;
 use ChurchCRM\Portal\Auth\EmailChangeRefusedException;
 use ChurchCRM\Portal\Auth\SignInEmailPolicy;
+use ChurchCRM\Service\OwnerService;
 use ChurchCRM\Service\PersonSignInService;
 use ChurchCRM\Service\SystemService;
 use ChurchCRM\Service\UserService;
@@ -26,7 +25,6 @@ use ChurchCRM\Slim\SlimUtils;
 use ChurchCRM\Utils\DateTimeUtils;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
-use Slim\Exception\HttpForbiddenException;
 use Slim\Exception\HttpNotFoundException;
 use Slim\Routing\RouteCollectorProxy;
 use Slim\HttpCache\Cache;
@@ -241,11 +239,9 @@ $app->group('/person/{personId:[0-9]+}', function (RouteCollectorProxy $group): 
         $personJSON = $person->exportTo('JSON');
         $personData = json_decode($personJSON, true);
         $personData['singlePersonCustom'] = $person->getVisibleCustomFieldValues();
+        $personData['BirthYear'] = $person->getVisibleBirthYear($currentUser);
         if (!$currentUser->isEditRecordsEnabled()) {
             unset($personData['Flags']);
-            if ($person->hideAge()) {
-                $personData['BirthYear'] = null;
-            }
         }
 
         return SlimUtils::renderStringJSON($response, json_encode($personData));
@@ -289,7 +285,7 @@ $app->group('/person/{personId:[0-9]+}', function (RouteCollectorProxy $group): 
      *     ),
      *     @OA\Response(response=400, description="Invalid status value"),
      *     @OA\Response(response=401, description="Unauthorized"),
-     *     @OA\Response(response=403, description="Cannot deactivate yourself, the only administrator who can sign in, or EditRecords role required"),
+     *     @OA\Response(response=403, description="Cannot deactivate yourself, the only administrator who can sign in, or the Owner unless you are an administrator; or EditRecords role required"),
      *     @OA\Response(response=404, description="Person not found")
      * )
      */
@@ -317,6 +313,10 @@ $app->group('/person/{personId:[0-9]+}', function (RouteCollectorProxy $group): 
         if ($currentStatus && $newStatus === false && (new UserService())->isLastSignInCapableAdmin((int) $person->getId())) {
             return SlimUtils::renderErrorJSON($response, gettext("Can't set the only administrator who can sign in inactive"), [], 403);
         }
+        $ownerReason = $newStatus === false ? OwnerService::statusRefusal((int) $person->getId(), $currentUser) : null;
+        if ($ownerReason !== null) {
+            return SlimUtils::renderErrorJSON($response, $ownerReason, [], 403);
+        }
 
         // Update only if the value is different
         if ($currentStatus !== $newStatus) {
@@ -343,6 +343,9 @@ $app->group('/person/{personId:[0-9]+}', function (RouteCollectorProxy $group): 
             $person->saveWithoutUpdateNote();
 
             $message = $familyStatus->followMember($person, $wasActiveMember, $currentUser->getId());
+            if ($newStatus === false) {
+                (new OwnerService())->notifyStatusChange((int) $person->getId(), $currentUser, false);
+            }
         }
 
         return SlimUtils::renderJSON($response, ['success' => true, 'message' => $message]);
@@ -561,6 +564,7 @@ $app->group('/person/{personId:[0-9]+}', function (RouteCollectorProxy $group): 
  *     @OA\Response(response=404, description="Person or role not found"),
  *     @OA\Response(response=500, description="Failed to save role")
  * )
+ * @param array<string, mixed> $args
  */
 function setPersonRoleAPI(Request $request, Response $response, array $args): Response
 {
@@ -582,7 +586,6 @@ function setPersonRoleAPI(Request $request, Response $response, array $args): Re
     $person->setFmrId($role->getOptionId());
     if ($person->save()) {
         return SlimUtils::renderJSON($response, ['success' => true, 'msg' => gettext('The role is successfully assigned.')]);
-    } else {
-        return SlimUtils::renderErrorJSON($response, gettext('The role could not be assigned.'), [], 500);
     }
+    return SlimUtils::renderErrorJSON($response, gettext('The role could not be assigned.'), [], 500);
 }

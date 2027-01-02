@@ -1,5 +1,23 @@
 <?php
 
+// Derive install prefix from SCRIPT_NAME — works for root and nested subdir installs.
+// Computed before any redirect or autoloader check so error pages and redirects
+// below all resolve correctly.
+//   /churchcrm/index.php  →  dirname → /churchcrm
+//   /index.php            →  dirname → /  → ''
+$_idx_script = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '/index.php');
+$_idx_root   = dirname($_idx_script);
+if ($_idx_root === '/' || $_idx_root === '.') {
+    $_idx_root = '';
+}
+
+// Show a friendly page instead of a blank fatal when the upload is missing vendor/.
+if (!is_file(__DIR__ . '/vendor/autoload.php')) {
+    $errorRootPath = $_idx_root;
+    require __DIR__ . '/errors/missing-vendor.php';
+    exit;
+}
+
 // Load composer autoloader first so we can use VersionUtils utility
 require_once __DIR__ . '/vendor/autoload.php';
 
@@ -8,22 +26,12 @@ use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\Portal\Auth\PortalSessionStore;
 use ChurchCRM\Service\MemberSignInSettingsService;
+use ChurchCRM\Service\TelemetryService;
 use ChurchCRM\Slim\SlimUtils;
 use ChurchCRM\Utils\PathUtils;
 use ChurchCRM\Utils\RedirectUtils;
 use ChurchCRM\Utils\VersionUtils;
 use ChurchCRM\Service\DashboardLandingService;
-
-// Derive install prefix from SCRIPT_NAME — works for root and nested subdir installs.
-// Computed before any redirect so the config-error, PHP-version, and setup
-// redirects below all resolve correctly.
-//   /churchcrm/index.php  →  dirname → /churchcrm
-//   /index.php            →  dirname → /  → ''
-$_idx_script = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '/index.php');
-$_idx_root   = dirname($_idx_script);
-if ($_idx_root === '/' || $_idx_root === '.') {
-    $_idx_root = '';
-}
 
 // Get required PHP version from composer.json (single source of truth)
 // Throws RuntimeException if system state cannot be determined
@@ -109,6 +117,7 @@ if ($_idx_isWebRoot) {
     exit;
 } elseif (AuthenticationManager::validateUserSessionIsActive(false)) {
     // A signed-in user keeps the application header and menu on an unknown page.
+    TelemetryService::captureNotFound('/' . $shortName, (string) ($_SERVER['HTTP_REFERER'] ?? ''));
     http_response_code(404);
     $sPageTitle = gettext('Page Not Found');
     require __DIR__ . '/Include/Header.php';
@@ -119,5 +128,6 @@ if ($_idx_isWebRoot) {
     require __DIR__ . '/Include/Footer.php';
 } else {
     // Signed out: the self-contained page needs no Header/Footer or session/DB state.
+    TelemetryService::captureNotFound('/' . $shortName, (string) ($_SERVER['HTTP_REFERER'] ?? ''));
     RedirectUtils::redirect('errors/not-found.php?path=' . rawurlencode($shortName));
 }

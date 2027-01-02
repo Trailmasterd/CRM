@@ -78,7 +78,11 @@ foreach ($headPeople as $headPerson) {
 }
 
 $assignedFamilyProperties = PropertyService::getAssigned($family);
-$allFamilyProperties = PropertyService::getAll($family);
+$allFamilyProperties = PropertyService::getActiveDefinitions($family);
+$assignedActiveFamilyPropertyCount = count(array_filter(
+    $assignedFamilyProperties->getArrayCopy(),
+    static fn ($assignment): bool => $assignment->getProperty()->getProActive()
+));
 
 $canEditRecords = AuthenticationManager::getCurrentUser()->isEditRecordsEnabled();
 $relatedFamilies = (new FamilyRelationshipService())->getRelatedFamilies((int) $family->getId());
@@ -142,7 +146,12 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
 </div>
 <?php } ?>
 
-<?php $currentUser = AuthenticationManager::getCurrentUser(); ?>
+<?php
+if (!empty($addressSuggestion)) {
+    require __DIR__ . '/partials/address-suggestion-banner.php';
+}
+$currentUser = AuthenticationManager::getCurrentUser();
+?>
 <div class="d-flex justify-content-between align-items-center mb-3 d-print-none">
     <a href="<?= SystemURLs::getRootPath()?>/people/family" class="btn btn-outline-secondary btn-sm">
         <i class="fa-solid fa-arrow-left me-1"></i><?= gettext('Back to Families'); ?>
@@ -253,7 +262,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
             <button class="btn btn-ghost-success AddToCart" id="AddFamilyToCart" data-cart-id="<?= $family->getId() ?>" data-cart-type="family">
                 <i class="fa-solid fa-cart-plus me-1"></i><span class="cartActionDescription"><?= gettext('Cart') ?></span>
             </button>
-            <?php if (AuthenticationManager::getCurrentUser()->isNotesEnabled()) { ?>
+            <?php if (AuthenticationManager::getCurrentUser()->canWriteNotes()) { ?>
             <button type="button" class="btn btn-ghost-info" data-open-note-family="<?= (int) $family->getId() ?>">
                 <i class="fa-solid fa-note-sticky me-1"></i><?= gettext('Add Note') ?>
             </button>
@@ -373,6 +382,9 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
         <?php }
 
         // Helper: "can sign in to the Member Portal" line under a member's email
+        /**
+         * @param array<int, mixed> $portalStatuses
+         */
         function renderPortalSignInStatus($person, array $portalStatuses): void {
             $status = $portalStatuses[(int) $person->getId()] ?? null;
             if ($status === null) { return; } ?>
@@ -444,7 +456,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
 
         // Helper: standard member table (Key People / Other)
         function renderMemberTable(array $members, string $label, string $icon, string $color, bool $canSendEmail = false, array $portalStatuses = []): void {
-            if (empty($members)) { return; } ?>
+            if ($members === []) { return; } ?>
             <div class="mb-1">
                 <?php renderSectionHeader($label, $icon, $color, count($members)); ?>
                 <div class="table-clip-x">
@@ -485,7 +497,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
 
         // Helper: children table (no Role column, adds Sunday School column if enabled)
         function renderChildrenTable(array $members, string $label, string $icon, string $color, bool $canSendEmail = false, array $portalStatuses = []): void {
-            if (empty($members)) { return; }
+            if ($members === []) { return; }
 
             $ssEnabled = SystemConfig::getBooleanValue('bEnabledSundaySchool');
 
@@ -494,7 +506,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
             if ($ssEnabled) {
                 try {
                     $childIds = array_map(fn($p) => $p->getId(), $members);
-                    if (!empty($childIds)) {
+                    if ($childIds !== []) {
                         $groups = GroupQuery::create()
                             ->filterByType(4) // Sunday School type
                             ->usePerson2group2roleP2g2rQuery()
@@ -510,7 +522,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
                             }
                         }
                     }
-                } catch (\Throwable $e) {
+                } catch (\Throwable) {
                     // Query failed — show column but with no data
                     $ssGroups = [];
                 }
@@ -583,7 +595,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
                 <h3 class="card-title m-0"><i class="fa-solid fa-people-roof me-1"></i> <?= gettext("Family Members") ?></h3>
                 <span class="badge bg-primary-lt text-primary ms-2"><?= $livingMemberCount ?></span>
                 <?php if (AuthenticationManager::getCurrentUser()->isAddRecordsEnabled()) { ?>
-                <a class="btn btn-sm btn-outline-primary ms-auto" href="<?= SystemURLs::getRootPath() ?>/people/person/new?familyId=<?= $family->getId() ?>">
+                <a class="btn btn-sm btn-outline-primary ms-auto" href="<?= SystemURLs::getRootPath() ?>/people/person/wizard?familyId=<?= $family->getId() ?>">
                     <i class="fa-solid fa-user-plus me-1"></i><?= gettext('Add Member') ?>
                 </a>
                 <?php } ?>
@@ -611,7 +623,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
             </div>
             <?php if (count($relatedFamilies) === 0) { ?>
             <div class="card-body text-body-secondary" id="related-families-empty">
-                <?= gettext('No related families. Link another household, such as a married child\'s family, to keep the connection on both family records.') ?>
+                <?= gettext("No related families. Link another household, such as a married child's family, to keep the connection on both family records.") ?>
             </div>
             <?php } else { ?>
             <div class="list-group list-group-flush" id="related-families-list">
@@ -759,7 +771,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
                                 <div class="mb-4" id="family-properties">
                                     <div class="d-flex align-items-center mb-2">
                                         <h4 class="m-0"><i class="fa-solid fa-hashtag me-1"></i> <?= gettext("Properties") ?></h4>
-                                        <?php if ($canEditRecords && count($allFamilyProperties) > count($assignedFamilyProperties)) : ?>
+                                        <?php if ($canEditRecords && count($allFamilyProperties) > $assignedActiveFamilyPropertyCount) : ?>
                                         <button type="button" class="btn btn-sm btn-outline-primary ms-auto d-print-none" id="add-family-property-btn" data-bs-toggle="modal" data-bs-target="#add-family-property-modal">
                                             <i class="fa-solid fa-plus me-1"></i><?= gettext('Add Property') ?>
                                         </button>
@@ -776,9 +788,12 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
                             $prop = $rp->getProperty();
                             $propType = $prop->getPropertyType();
                             $value = $rp->getPropertyValue(); ?>
-                            <div class="list-group-item px-0 d-flex align-items-center">
+                            <div class="list-group-item px-0 d-flex align-items-center<?= $prop->getProActive() ? '' : ' d-print-none' ?>">
                                 <div class="me-auto">
                                     <strong><?= InputUtils::escapeHTML(gettext($prop->getProName())) ?></strong>
+                                    <?php if (!$prop->getProActive()): ?>
+                                        <span class="badge bg-secondary-lt text-secondary ms-1"><?= gettext('Inactive') ?></span>
+                                    <?php endif; ?>
                                     <?php if ($propType) { ?>
                                         <span class="badge bg-secondary-lt text-secondary ms-1"><?= InputUtils::escapeHTML($propType->getPrtName()) ?></span>
                                     <?php } ?>
@@ -786,7 +801,7 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
                                         <small class="text-body-secondary d-block"><?= InputUtils::escapeHTML($value) ?></small>
                                     <?php } ?>
                                 </div>
-                                <?php if ($canEditRecords && !empty($prop->getProPrompt())) { ?>
+                                <?php if ($canEditRecords && $prop->getProActive() && !empty($prop->getProPrompt())) { ?>
                                     <button type="button" class="btn btn-sm btn-ghost-secondary edit-property-btn" data-property_id="<?= (int) $prop->getProId() ?>" data-property_name="<?= InputUtils::escapeAttribute(gettext($prop->getProName())) ?>" data-prompt="<?= InputUtils::escapeAttribute($prop->getProPrompt()) ?>" data-value="<?= InputUtils::escapeAttribute((string) $value) ?>" title="<?= gettext('Edit') ?>">
                                         <i class="fa-solid fa-pen"></i>
                                     </button>
@@ -848,6 +863,8 @@ $taxEmailError = filter_input(INPUT_GET, 'TaxEmailError', FILTER_DEFAULT);
                 <?php } ?>
             </div>
         </div>
+
+        <?php $importantDatesOwner = 'family'; $importantDatesOwnerId = (int) $family->getId(); include __DIR__ . '/partials/important-dates-card.php'; ?>
 
         <!-- Tabbed Content -->
         <?php $noteCount = count(array_filter($familyTimeline, static fn (array $item): bool => ($item['category'] ?? 'notes') === 'notes')); ?>

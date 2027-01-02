@@ -136,6 +136,7 @@ CREATE TABLE `events_event` (
   -- further down, after volunteer_ministry_vmin is created — this table is declared long
   -- before it and MySQL will not accept a forward reference.
   `event_ministry_id` int(11) DEFAULT NULL,
+  `event_offering_amount` decimal(10,2) DEFAULT NULL,
   `event_url` text,
   PRIMARY KEY  (`event_id`),
   KEY `event_ministry_idx` (`event_ministry_id`),
@@ -245,7 +246,8 @@ INSERT INTO `calendars` (`calendar_id`,`name`,`accesstoken`,`foregroundColor`,`b
 -- shared with members until an administrator says so.
 INSERT INTO `config_cfg` (`cfg_name`,`cfg_value`) VALUES
  ('aPortalCalendars','[{"type":"calendar","id":1}]'),
- ('iDoNotEmailPropertyId','4');
+ ('iDoNotEmailPropertyId','4'),
+ ('sAuthorizationMode','roles-only');
 
 # This is a join-table to link an event with a calendar
 CREATE TABLE `calendar_events` (
@@ -260,7 +262,7 @@ CREATE TABLE `calendar_events` (
 --
 
 CREATE TABLE `family_custom` (
-  `fam_ID` mediumint(9) NOT NULL default '0',
+  `fam_ID` mediumint(9) unsigned NOT NULL,
   PRIMARY KEY  (`fam_ID`)
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
@@ -376,6 +378,8 @@ CREATE TABLE `groupprop_master` (
   `type_ID` smallint(5) unsigned NOT NULL default '0',
   `prop_Special` mediumint(9) unsigned default NULL,
   `prop_PersonDisplay` enum('false','true') NOT NULL default 'false',
+  `prop_pk` int unsigned NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`prop_pk`),
   KEY `groupprop_master_grp_idx` (`grp_ID`)
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT='Group-specific properties order, name, description, type';
 
@@ -542,7 +546,7 @@ CREATE TABLE `person2group2role_p2g2r` (
 --
 
 CREATE TABLE `person_custom` (
-  `per_ID` mediumint(9) NOT NULL default '0',
+  `per_ID` mediumint(9) unsigned NOT NULL,
   PRIMARY KEY  (`per_ID`)
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
@@ -602,7 +606,7 @@ CREATE TABLE `person_per` (
   `per_Gender` tinyint(1) unsigned NOT NULL default '0',
   `per_fmr_ID` tinyint(3) unsigned NOT NULL default '0',
   `per_cls_ID` tinyint(3) unsigned NOT NULL default '0',
-  `per_fam_ID` smallint(5) unsigned NOT NULL default '0',
+  `per_fam_ID` mediumint(9) unsigned DEFAULT NULL,
   `per_Envelope` mediumint(9) default NULL,
   `per_DateLastEdited` datetime default NULL,
   `per_DateEntered` datetime NOT NULL,
@@ -615,6 +619,7 @@ CREATE TABLE `person_per` (
   `per_LinkedIn` varchar(50) default NULL,
   `per_DateDeactivated` date DEFAULT NULL,
   `per_NeedsReview` tinyint(1) unsigned NOT NULL default '0',
+  `per_IsGuardian` tinyint(1) unsigned NOT NULL default '0',
   `per_grd_ID` mediumint(8) unsigned default NULL,
   `per_Latitude` double default NULL,
   `per_Longitude` double default NULL,
@@ -649,7 +654,7 @@ CREATE TABLE `person_per` (
 --
 
 INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleName`, `per_LastName`, `per_Suffix`, `per_Address1`, `per_Address2`, `per_City`, `per_State`, `per_Zip`, `per_Country`, `per_HomePhone`, `per_WorkPhone`, `per_CellPhone`, `per_Email`, `per_WorkEmail`, `per_BirthMonth`, `per_BirthDay`, `per_BirthYear`, `per_MembershipDate`, `per_Gender`, `per_fmr_ID`, `per_cls_ID`, `per_fam_ID`, `per_Envelope`, `per_DateLastEdited`, `per_DateEntered`, `per_EnteredBy`, `per_EditedBy`, `per_FriendDate`, `per_Flags`) VALUES
-  (1, NULL, 'Church', NULL, 'Admin', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0000, NULL, 0, 0, 0, 0, NULL, NULL, '2004-08-25 18:00:00', 1, 0, NULL, 0);
+  (1, NULL, 'Church', NULL, 'Admin', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0000, NULL, 0, 0, 0, NULL, NULL, NULL, '2004-08-25 18:00:00', 1, 0, NULL, 0);
 
 -- --------------------------------------------------------
 
@@ -657,9 +662,10 @@ INSERT INTO `person_per` (`per_ID`, `per_Title`, `per_FirstName`, `per_MiddleNam
 -- Table structure for table `pledge_plg`
 --
 
+-- install-only: #14521 adds the giving foreign keys to existing installs
 CREATE TABLE `pledge_plg` (
   `plg_plgID` mediumint(9) NOT NULL auto_increment,
-  `plg_FamID` mediumint(9) default NULL,
+  `plg_FamID` mediumint(9) unsigned default NULL,
   `plg_PerID` mediumint(9) unsigned default NULL,
   `plg_FYID` mediumint(9) default NULL,
   `plg_date` date default NULL,
@@ -668,12 +674,12 @@ CREATE TABLE `pledge_plg` (
   `plg_first_installment` date DEFAULT NULL,
   `plg_last_installment` date DEFAULT NULL,
   `plg_schedule` enum('Weekly', 'Monthly','Quarterly','Once','Other') default NULL,
-  `plg_method` enum('CREDITCARD','CHECK','CASH','BANKDRAFT','TRANSFER') default NULL,
+  `plg_method` enum('CREDITCARD','CHECK','CASH','BANKDRAFT','TRANSFER','NONCASH') default NULL,
   `plg_comment` text,
   `plg_DateLastEdited` date NOT NULL default '2016-01-01',
   `plg_EditedBy` mediumint(9) NOT NULL default '0',
   `plg_PledgeOrPayment` enum('Pledge','Payment') NOT NULL default 'Pledge',
-  `plg_fundID` tinyint(3) unsigned default NULL,
+  `plg_fundID` tinyint(3) default NULL,
   `plg_depID` mediumint(9) unsigned default NULL,
   `plg_CheckNo` bigint(16) unsigned default NULL,
   `plg_TransferReference` varchar(255) DEFAULT NULL,
@@ -692,7 +698,11 @@ CREATE TABLE `pledge_plg` (
   INDEX `idx_plg_depID` (`plg_depID`),
   INDEX `idx_plg_PerID` (`plg_PerID`),
   INDEX `idx_plg_GroupKey` (`plg_GroupKey`),
-  KEY `pledge_plg_import_batch_idx` (`import_batch_id`)
+  KEY `pledge_plg_import_batch_idx` (`import_batch_id`),
+  CONSTRAINT `fk_plg_family` FOREIGN KEY (`plg_FamID`) REFERENCES `family_fam` (`fam_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_plg_donor` FOREIGN KEY (`plg_PerID`) REFERENCES `person_per` (`per_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_plg_fund` FOREIGN KEY (`plg_fundID`) REFERENCES `donationfund_fun` (`fun_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_plg_deposit` FOREIGN KEY (`plg_depID`) REFERENCES `deposit_dep` (`dep_ID`) ON DELETE RESTRICT
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci AUTO_INCREMENT=1 ;
 
 --
@@ -706,7 +716,7 @@ CREATE TABLE `pledge_plg` (
 --
 
 CREATE TABLE `propertytype_prt` (
-  `prt_ID` mediumint(9) NOT NULL auto_increment,
+  `prt_ID` mediumint(9) unsigned NOT NULL auto_increment,
   `prt_Class` varchar(10) NOT NULL default '',
   `prt_Name` varchar(50) NOT NULL default '',
   `prt_Description` text NOT NULL,
@@ -731,22 +741,31 @@ INSERT INTO `propertytype_prt` (`prt_ID`, `prt_Class`, `prt_Name`, `prt_Descript
 CREATE TABLE `property_pro` (
   `pro_ID` mediumint(8) unsigned NOT NULL auto_increment,
   `pro_Class` varchar(10) NOT NULL default '',
-  `pro_prt_ID` mediumint(8) unsigned NOT NULL default '0',
+  `pro_prt_ID` mediumint(9) unsigned NOT NULL,
   `pro_Name` varchar(200) NOT NULL default '0',
   `pro_Description` text NOT NULL,
   `pro_Prompt` varchar(255) default NULL,
-  PRIMARY KEY  (`pro_ID`)
-) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  AUTO_INCREMENT=4 ;
+  `pro_Active` tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY  (`pro_ID`),
+  KEY `property_type_idx` (`pro_prt_ID`)
+) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  AUTO_INCREMENT=11 ;
 
 --
 -- Dumping data for table `property_pro`
 --
 
+-- install-only: #12676
 INSERT INTO `property_pro` (`pro_ID`, `pro_Class`, `pro_prt_ID`, `pro_Name`, `pro_Description`, `pro_Prompt`) VALUES
   (1, 'p', 1, 'Disabled', 'has a disability.', 'What is the nature of the disability?'),
   (2, 'f', 2, 'Single Parent', 'is a single-parent household.', ''),
   (3, 'g', 3, 'Youth', 'is youth-oriented.', ''),
-  (4, 'p', 1, 'Do Not Email', 'does not receive email.', '');
+  (4, 'p', 1, 'Do Not Email', 'does not receive email.', ''),
+  (5, 'p', 1, 'Safeguarding Training Completed', 'has completed safeguarding training.', 'When was the training completed?'),
+  (6, 'p', 1, 'Allergies', 'has allergies.', 'Which allergies?'),
+  (7, 'f', 2, 'Hosts a Home Group', 'hosts a home group.', 'Which group?'),
+  (8, 'f', 2, 'Foster Family', 'is a foster family.', ''),
+  (9, 'f', 2, 'Needs Transportation', 'needs transportation to church.', 'Pickup notes?'),
+  (10, 'f', 2, 'Blended Family', 'is a blended family.', '');
 
 -- --------------------------------------------------------
 
@@ -759,7 +778,8 @@ CREATE TABLE `record2property_r2p` (
   `r2p_record_ID` mediumint(8) unsigned NOT NULL default '0',
   `r2p_Value` text NOT NULL,
   `import_batch_id` int(10) unsigned DEFAULT NULL,
-  KEY `record2property_r2p_import_batch_idx` (`import_batch_id`)
+  KEY `record2property_r2p_import_batch_idx` (`import_batch_id`),
+  KEY `r2p_property_idx` (`r2p_pro_ID`)
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 --
@@ -814,15 +834,24 @@ CREATE TABLE `userconfig_ucfg` (
   PRIMARY KEY  (`ucfg_per_id`,`ucfg_id`)
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+CREATE TABLE `userconfig_default` (
+  `ucfg_id` int(11) NOT NULL default '0',
+  `ucfg_name` varchar(50) NOT NULL default '',
+  `ucfg_value` text,
+  `ucfg_type` enum('text','number','date','boolean','textarea') NOT NULL default 'text',
+  `ucfg_tooltip` text NOT NULL DEFAULT (''),
+  `ucfg_permission` enum('FALSE','TRUE') NOT NULL default 'FALSE',
+  `ucfg_cat` varchar(20) NOT NULL default '',
+  PRIMARY KEY  (`ucfg_id`)
+) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 --
 -- Dumping data for table `userconfig_ucfg`
 --
 
-INSERT INTO `userconfig_ucfg` (`ucfg_per_id`, `ucfg_id`, `ucfg_name`, `ucfg_value`, `ucfg_type`, `ucfg_tooltip`, `ucfg_permission`, `ucfg_cat`) VALUES
-
-  (0, 0, 'bEmailMailto', '1', 'boolean', 'User permission to send email via mailto: links', 'TRUE', ''),
-  (0, 10, 'bAddEvent', '0', 'boolean', 'Allow user to add new event', 'FALSE', 'SECURITY'),
-  (1, 0, 'bEmailMailto', '1', 'boolean', 'User permission to send email via mailto: links', 'TRUE', '');
+INSERT INTO `userconfig_default` (`ucfg_id`, `ucfg_name`, `ucfg_value`, `ucfg_type`, `ucfg_tooltip`, `ucfg_permission`, `ucfg_cat`) VALUES
+  (0, 'bEmailMailto', '1', 'boolean', 'User permission to send email via mailto: links', 'TRUE', ''),
+  (10, 'bAddEvent', '0', 'boolean', 'Allow user to add new event', 'FALSE', 'SECURITY');
 
 -- --------------------------------------------------------
 
@@ -884,7 +913,7 @@ INSERT INTO `user_usr` (`usr_per_ID`, `usr_Password`, `usr_NeedPasswordChange`, 
                         `usr_showPayments`, `usr_showSince`, `usr_defaultFY`, `usr_currentDeposit`, `usr_UserName`,
                         `usr_SearchFamily`)
 VALUES
-  (1, '$2y$12$oBq/URJVlaV58kIVAN9oHuDenAzFz8Xe1GneeFdIWEtNdclehz6Hu', 1, '2016-01-01 00:00:00', 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 'skin-red', 0, 0, '2016-01-01', 10, 0, 'Admin', 0);
+  (1, '$2y$12$oBq/URJVlaV58kIVAN9oHuDenAzFz8Xe1GneeFdIWEtNdclehz6Hu', 1, '2016-01-01 00:00:00', 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 10, 'skin-red', 0, 0, '2016-01-01', 10, 0, 'Admin', 0);
 
 --
 -- Table structure for table `user_settings`
@@ -922,12 +951,13 @@ ALTER TABLE `user_settings`
 
 CREATE TABLE `whycame_why` (
   `why_ID` mediumint(9) NOT NULL auto_increment,
-  `why_per_ID` mediumint(9) NOT NULL default '0',
+  `why_per_ID` mediumint(9) unsigned NOT NULL,
   `why_join` text NOT NULL,
   `why_come` text NOT NULL,
   `why_suggest` text NOT NULL,
   `why_hearOfUs` text NOT NULL,
-  PRIMARY KEY  (`why_ID`)
+  PRIMARY KEY  (`why_ID`),
+  KEY `why_person_idx` (`why_per_ID`)
 ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci AUTO_INCREMENT=1 ;
 
 --
@@ -1089,7 +1119,8 @@ CREATE TABLE `pledge_denominations_pdem` (
   PRIMARY KEY (`pdem_id`),
   KEY `pdem_groupkey_idx`           (`pdem_plg_GroupKey`),
   KEY `pdem_deposit_denom_idx`      (`plg_depID`, `pdem_denominationID`),
-  UNIQUE KEY `pdem_groupkey_denom_uidx` (`pdem_plg_GroupKey`, `pdem_denominationID`)
+  UNIQUE KEY `pdem_groupkey_denom_uidx` (`pdem_plg_GroupKey`, `pdem_denominationID`),
+  CONSTRAINT `fk_pdem_deposit` FOREIGN KEY (`plg_depID`) REFERENCES `deposit_dep` (`dep_ID`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
@@ -1543,6 +1574,14 @@ CREATE TABLE `import_batch` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE `import_batch_restore` (
+  `ibr_batch_id` int(10) unsigned NOT NULL,
+  `ibr_person_id` mediumint(9) unsigned NOT NULL,
+  `ibr_snapshot` longtext NOT NULL,
+  PRIMARY KEY (`ibr_batch_id`, `ibr_person_id`),
+  CONSTRAINT `fk_import_batch_restore_batch` FOREIGN KEY (`ibr_batch_id`) REFERENCES `import_batch` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE `finance_import_receipt_fir` (
   `fir_id` varchar(32) NOT NULL,
   `fir_user_id` mediumint(9) unsigned NOT NULL,
@@ -1719,6 +1758,25 @@ CREATE TABLE `person_passkey_ppk` (
       REFERENCES `person_per` (`per_ID`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE `user_passkey_upk` (
+  `upk_ID`             int(11)               NOT NULL AUTO_INCREMENT,
+  `upk_usr_ID`         mediumint(9) unsigned NOT NULL DEFAULT 0,
+  `upk_CredentialId`   text                  NOT NULL DEFAULT (''),
+  `upk_CredentialHash` char(64)              NOT NULL DEFAULT '',
+  `upk_PublicKey`      text                  NOT NULL DEFAULT (''),
+  `upk_SignCount`      bigint(20)            NOT NULL DEFAULT 0,
+  `upk_UserHandle`     varchar(128)                   DEFAULT NULL,
+  `upk_Transports`     varchar(255)                   DEFAULT NULL,
+  `upk_Label`          varchar(255)                   DEFAULT NULL,
+  `upk_CreatedAt`      datetime              NOT NULL DEFAULT '1970-01-01 00:00:00',
+  `upk_LastUsedAt`     datetime                       DEFAULT NULL,
+  PRIMARY KEY (`upk_ID`),
+  UNIQUE KEY `upk_credential_uidx` (`upk_CredentialHash`),
+  KEY `upk_user_idx`               (`upk_usr_ID`),
+  CONSTRAINT `fk_upk_user` FOREIGN KEY (`upk_usr_ID`)
+      REFERENCES `user_usr` (`usr_per_ID`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE `portal_grant_pgr` (
   `pgr_ID`               int(11)               NOT NULL AUTO_INCREMENT,
   `pgr_per_ID`           mediumint(9) unsigned NOT NULL,
@@ -1790,6 +1848,7 @@ CREATE TABLE `role_rol` (
   `rol_Kind`       varchar(16)  NOT NULL,
   `rol_Version`    int(11)      NOT NULL DEFAULT 1,
   `rol_CopiedFrom` varchar(64)           DEFAULT NULL,
+  `rol_Disabled`   tinyint(1) unsigned NOT NULL DEFAULT 0,
   PRIMARY KEY (`rol_ID`),
   UNIQUE KEY `rol_key_uidx` (`rol_Key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1829,11 +1888,342 @@ CREATE TABLE `role_audit_rau` (
   PRIMARY KEY (`rau_ID`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`)
-VALUES ('places-manager', 'Manage places', 'builtin');
+CREATE TABLE `address_suggestion_asg` (
+  `asg_ID`                int(10) unsigned      NOT NULL AUTO_INCREMENT,
+  `asg_fam_ID`            mediumint(9) unsigned DEFAULT NULL,
+  `asg_per_ID`            mediumint(9) unsigned DEFAULT NULL,
+  `asg_Provider`          varchar(50)           NOT NULL DEFAULT '',
+  `asg_Address1`          varchar(255)          DEFAULT NULL,
+  `asg_City`              varchar(50)           DEFAULT NULL,
+  `asg_State`             varchar(50)           DEFAULT NULL,
+  `asg_Zip`               varchar(50)           DEFAULT NULL,
+  `asg_Country`           varchar(50)           DEFAULT NULL,
+  `asg_Status`            varchar(20)           NOT NULL DEFAULT 'pending',
+  `asg_AddressHash`       char(40)              NOT NULL DEFAULT '',
+  `asg_DateCreated`       datetime              NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `asg_DateResolved`      datetime              DEFAULT NULL,
+  `asg_ResolvedBy_per_ID` mediumint(9) unsigned DEFAULT NULL,
+  PRIMARY KEY (`asg_ID`),
+  KEY `idx_asg_fam_ID` (`asg_fam_ID`),
+  KEY `idx_asg_per_ID` (`asg_per_ID`),
+  KEY `idx_asg_Status` (`asg_Status`),
+  CONSTRAINT `fk_asg_family` FOREIGN KEY (`asg_fam_ID`)
+      REFERENCES `family_fam` (`fam_ID`) ON DELETE CASCADE,
+  CONSTRAINT `fk_asg_person` FOREIGN KEY (`asg_per_ID`)
+      REFERENCES `person_per` (`per_ID`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE `important_date_type_idt` (
+  `idt_ID`             int(11)              NOT NULL AUTO_INCREMENT,
+  `idt_Key`            varchar(50)          NOT NULL,
+  `idt_Name`           varchar(100)         NOT NULL,
+  `idt_AppliesTo`      varchar(10)          NOT NULL,
+  `idt_AllowMultiple`  tinyint(1) unsigned  NOT NULL DEFAULT 0,
+  `idt_ShowOnCalendar` tinyint(1) unsigned  NOT NULL DEFAULT 1,
+  `idt_Active`         tinyint(1) unsigned  NOT NULL DEFAULT 1,
+  `idt_Order`          smallint(5)          NOT NULL DEFAULT 0,
+  PRIMARY KEY (`idt_ID`),
+  UNIQUE KEY `idt_key_uidx` (`idt_Key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`)
-SELECT `rol_ID`, 'places.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'places-manager';
+INSERT INTO `important_date_type_idt` (`idt_ID`, `idt_Key`, `idt_Name`, `idt_AppliesTo`, `idt_AllowMultiple`, `idt_ShowOnCalendar`, `idt_Active`, `idt_Order`) VALUES
+  (1, 'baptism', 'Baptism', 'person', 0, 1, 1, 0),
+  (2, 'dedication', 'Dedication', 'person', 0, 1, 1, 1),
+  (3, 'confirmation', 'Confirmation', 'person', 0, 1, 1, 2),
+  (4, 'first-communion', 'First Communion', 'person', 0, 1, 0, 3),
+  (5, 'spiritual-birthday', 'Spiritual Birthday', 'person', 0, 1, 0, 4),
+  (6, 'ordination', 'Ordination', 'person', 0, 1, 0, 5),
+  (7, 'house-blessing', 'House Blessing', 'family', 0, 1, 0, 6);
+
+CREATE TABLE `person_important_date_pid` (
+  `pid_ID`             int(11)               NOT NULL AUTO_INCREMENT,
+  `pid_per_ID`         mediumint(9) unsigned NOT NULL,
+  `pid_idt_ID`         int(11)               NOT NULL,
+  `pid_Month`          tinyint(3) unsigned   NOT NULL,
+  `pid_Day`            tinyint(3) unsigned   NOT NULL,
+  `pid_Year`           smallint(5) unsigned           DEFAULT NULL,
+  `pid_Note`           varchar(255)                   DEFAULT NULL,
+  `pid_DateEntered`    datetime              NOT NULL,
+  `pid_EnteredBy`      mediumint(9) unsigned          DEFAULT NULL,
+  `pid_DateLastEdited` datetime                       DEFAULT NULL,
+  `pid_EditedBy`       mediumint(9) unsigned          DEFAULT NULL,
+  PRIMARY KEY (`pid_ID`),
+  KEY `pid_owner_type_idx` (`pid_per_ID`, `pid_idt_ID`),
+  KEY `pid_type_month_day_idx` (`pid_idt_ID`, `pid_Month`, `pid_Day`),
+  CONSTRAINT `fk_pid_person` FOREIGN KEY (`pid_per_ID`)
+      REFERENCES `person_per` (`per_ID`) ON DELETE CASCADE,
+  CONSTRAINT `fk_pid_type` FOREIGN KEY (`pid_idt_ID`)
+      REFERENCES `important_date_type_idt` (`idt_ID`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `family_important_date_fid` (
+  `fid_ID`             int(11)               NOT NULL AUTO_INCREMENT,
+  `fid_fam_ID`         mediumint(9) unsigned NOT NULL,
+  `fid_idt_ID`         int(11)               NOT NULL,
+  `fid_Month`          tinyint(3) unsigned   NOT NULL,
+  `fid_Day`            tinyint(3) unsigned   NOT NULL,
+  `fid_Year`           smallint(5) unsigned           DEFAULT NULL,
+  `fid_Note`           varchar(255)                   DEFAULT NULL,
+  `fid_DateEntered`    datetime              NOT NULL,
+  `fid_EnteredBy`      mediumint(9) unsigned          DEFAULT NULL,
+  `fid_DateLastEdited` datetime                       DEFAULT NULL,
+  `fid_EditedBy`       mediumint(9) unsigned          DEFAULT NULL,
+  PRIMARY KEY (`fid_ID`),
+  KEY `fid_owner_type_idx` (`fid_fam_ID`, `fid_idt_ID`),
+  KEY `fid_type_month_day_idx` (`fid_idt_ID`, `fid_Month`, `fid_Day`),
+  CONSTRAINT `fk_fid_family` FOREIGN KEY (`fid_fam_ID`)
+      REFERENCES `family_fam` (`fam_ID`) ON DELETE CASCADE,
+  CONSTRAINT `fk_fid_type` FOREIGN KEY (`fid_idt_ID`)
+      REFERENCES `important_date_type_idt` (`idt_ID`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `lifecycle_type_lct` (
+  `lct_ID`     int(11)              NOT NULL AUTO_INCREMENT,
+  `lct_Key`    varchar(50)          NOT NULL,
+  `lct_Name`   varchar(100)                  DEFAULT NULL,
+  `lct_Kind`   varchar(10)          NOT NULL,
+  `lct_Active` tinyint(1) unsigned  NOT NULL DEFAULT 1,
+  `lct_Order`  smallint(5)          NOT NULL DEFAULT 0,
+  PRIMARY KEY (`lct_ID`),
+  UNIQUE KEY `lct_key_uidx` (`lct_Key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `lifecycle_record_lcr` (
+  `lcr_ID`               int(11)               NOT NULL AUTO_INCREMENT,
+  `lcr_lct_ID`           int(11)               NOT NULL,
+  `lcr_per_ID`           mediumint(9) unsigned NOT NULL,
+  `lcr_Date`             date                  NOT NULL,
+  `lcr_partner_per_ID`   mediumint(9) unsigned          DEFAULT NULL,
+  `lcr_PartnerName`      varchar(150)                   DEFAULT NULL,
+  `lcr_officiant_per_ID` mediumint(9) unsigned          DEFAULT NULL,
+  `lcr_OfficiantName`    varchar(150)                   DEFAULT NULL,
+  `lcr_Witnesses`        varchar(500)                   DEFAULT NULL,
+  `lcr_Place`            varchar(255)                   DEFAULT NULL,
+  `lcr_Volume`           varchar(20)                    DEFAULT NULL,
+  `lcr_Page`             varchar(20)                    DEFAULT NULL,
+  `lcr_Entry`            varchar(20)                    DEFAULT NULL,
+  `lcr_Remarks`          varchar(1000)                  DEFAULT NULL,
+  `lcr_DateEntered`      datetime              NOT NULL,
+  `lcr_EnteredBy`        mediumint(9) unsigned          DEFAULT NULL,
+  `lcr_DateLastEdited`   datetime                       DEFAULT NULL,
+  `lcr_EditedBy`         mediumint(9) unsigned          DEFAULT NULL,
+  `lcr_CreateToken`      varchar(36)                    DEFAULT NULL,
+  PRIMARY KEY (`lcr_ID`),
+  UNIQUE KEY `lcr_create_token_uidx` (`lcr_CreateToken`),
+  KEY `lcr_person_idx` (`lcr_per_ID`),
+  KEY `lcr_partner_idx` (`lcr_partner_per_ID`),
+  KEY `lcr_officiant_idx` (`lcr_officiant_per_ID`),
+  KEY `lcr_type_date_idx` (`lcr_lct_ID`, `lcr_Date`),
+  KEY `lcr_date_idx` (`lcr_Date`),
+  CONSTRAINT `fk_lcr_type` FOREIGN KEY (`lcr_lct_ID`)
+      REFERENCES `lifecycle_type_lct` (`lct_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_lcr_person` FOREIGN KEY (`lcr_per_ID`)
+      REFERENCES `person_per` (`per_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_lcr_partner` FOREIGN KEY (`lcr_partner_per_ID`)
+      REFERENCES `person_per` (`per_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_lcr_officiant` FOREIGN KEY (`lcr_officiant_per_ID`)
+      REFERENCES `person_per` (`per_ID`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO `lifecycle_type_lct` (`lct_Key`, `lct_Kind`, `lct_Active`, `lct_Order`) VALUES
+  ('baptism', 'general', 1, 0),
+  ('dedication', 'general', 1, 1),
+  ('confirmation', 'general', 1, 2),
+  ('marriage', 'marriage', 1, 3),
+  ('ordination', 'general', 1, 4),
+  ('funeral', 'funeral', 1, 5);
+
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('office-staff', 'Office Staff', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.properties.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'calendars.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'places.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'cart.to-family', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.properties.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'whycame.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.verify', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.member-properties.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'email.mailto', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'export.people', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.roles.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'office-staff' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('pastor', 'Pastor', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.properties.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'calendars.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'places.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'cart.to-family', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.properties.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'whycame.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.verify', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.member-properties.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'email.mailto', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'export.people', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.roles.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'pastor' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('finance-manager', 'Finance Manager', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.deposits.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance-manager' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.pledges.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance-manager' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.reports.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance-manager' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance-manager' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'fundraisers.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance-manager' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('notes.view', 'Notes: Read', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'notes.view' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('people.add', 'People: Add', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.add' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.add' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'cart.to-family', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.add' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('people.edit', 'People: Edit', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.properties.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'whycame.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.verify', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.member-properties.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.edit' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('people.delete', 'People: Delete', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.delete', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.delete' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.delete', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.delete' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('people.export', 'People: Export', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'export.people', 'all' FROM `role_rol` WHERE `rol_Key` = 'people.export' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('email.log', 'Email: Log', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'communication.log.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'email.log' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('groups.roles', 'Groups: Member Roles', 'builtin');
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('groups.settings', 'Groups: Settings', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.roles.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'groups.roles' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'groups.settings' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('sunday-school-teacher', 'Sunday School Coordinator', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'sunday-school-teacher' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.events.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'sunday-school-teacher' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('groups.manage', 'Groups: Manage', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'groups.manage' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.properties.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'groups.manage' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'groups.manage' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('finance', 'Finance', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.deposits.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.pledges.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.reports.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('finance.settings', 'Finance: Settings', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.deposits.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance.settings' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.pledges.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance.settings' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.reports.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance.settings' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'finance.settings' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('fundraisers.manage', 'Fundraisers: Manage', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'fundraisers.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'fundraisers.manage' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('ministries.manage-all', 'Ministries: Manage All', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.access', 'all' FROM `role_rol` WHERE `rol_Key` = 'ministries.manage-all' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'ministries.manage-all' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('ministries.manage-mine', 'Ministries: Manage Mine', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.access', 'all' FROM `role_rol` WHERE `rol_Key` = 'ministries.manage-mine' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.manage', 'my-ministries' FROM `role_rol` WHERE `rol_Key` = 'ministries.manage-mine' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'ministries.manage-mine' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('ministries.settings', 'Ministry Settings', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'ministries.settings' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('notes', 'Notes', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'notes' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'notes' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('events.add', 'Events: Add', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'events.add' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'calendars.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'events.add' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('email', 'Email', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'email.mailto', 'all' FROM `role_rol` WHERE `rol_Key` = 'email' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('places-manager', 'Manage places', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'places.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'places-manager' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('administrator', 'Administrator', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'system.admin', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'system.backup', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'roles.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'places.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'directory.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'cart.to-family', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.properties.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'whycame.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.verify', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.member-properties.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.delete', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.delete', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.properties.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.events.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.access', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'calendars.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'email.mailto', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'export.people', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'communication.log.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.roles.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_rol` (`rol_Key`, `rol_Name`, `rol_Kind`) VALUES ('legacy-administrator', 'Legacy Administrator', 'builtin');
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'directory.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'cart.to-family', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.properties.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'whycame.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.verify', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.member-properties.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.delete', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'families.delete', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.properties.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'sundayschool.events.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.deposits.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.pledges.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.reports.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'finance.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'fundraisers.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.access', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'ministries.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'events.create', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'calendars.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'places.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'email.mailto', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'system.admin', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'system.backup', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'roles.assign', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'export.people', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'communication.log.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.roles.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'groups.settings.manage', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.update', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'people.register.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
+INSERT IGNORE INTO `role_grant_rgr` (`rgr_rol_ID`, `rgr_Permission`, `rgr_Scope`) SELECT `rol_ID`, 'notes.private.read', 'all' FROM `role_rol` WHERE `rol_Key` = 'legacy-administrator' AND `rol_Kind` = 'builtin';
 
 CREATE TABLE `finance_audit_faud` (
   `faud_ID`         bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -1931,6 +2321,14 @@ CREATE TABLE `canadian_receipt_year_cdry` (
   PRIMARY KEY (`cdry_Year`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+ALTER TABLE `person_per` ADD CONSTRAINT `fk_person_family` FOREIGN KEY (`per_fam_ID`) REFERENCES `family_fam` (`fam_ID`) ON DELETE SET NULL;
+ALTER TABLE `person_custom` ADD CONSTRAINT `fk_person_custom_owner` FOREIGN KEY (`per_ID`) REFERENCES `person_per` (`per_ID`) ON DELETE CASCADE;
+ALTER TABLE `family_custom` ADD CONSTRAINT `fk_family_custom_owner` FOREIGN KEY (`fam_ID`) REFERENCES `family_fam` (`fam_ID`) ON DELETE CASCADE;
+ALTER TABLE `whycame_why` ADD CONSTRAINT `fk_why_person` FOREIGN KEY (`why_per_ID`) REFERENCES `person_per` (`per_ID`) ON DELETE CASCADE;
+ALTER TABLE `property_pro` ADD CONSTRAINT `fk_property_type` FOREIGN KEY (`pro_prt_ID`) REFERENCES `propertytype_prt` (`prt_ID`) ON DELETE RESTRICT;
+ALTER TABLE `record2property_r2p` ADD CONSTRAINT `fk_assignment_property` FOREIGN KEY (`r2p_pro_ID`) REFERENCES `property_pro` (`pro_ID`) ON DELETE CASCADE;
+ALTER TABLE `user_usr` ADD CONSTRAINT `fk_user_person` FOREIGN KEY (`usr_per_ID`) REFERENCES `person_per` (`per_ID`) ON DELETE CASCADE;
+ALTER TABLE `userconfig_ucfg` ADD CONSTRAINT `fk_userconfig_user` FOREIGN KEY (`ucfg_per_id`) REFERENCES `user_usr` (`usr_per_ID`) ON DELETE CASCADE;
 -- Event relationships. Count IDs are historical snapshot identifiers.
 ALTER TABLE `event_attend` ADD CONSTRAINT `fk_event_attend_event_id` FOREIGN KEY (`event_id`) REFERENCES `events_event` (`event_id`) ON DELETE CASCADE;
 ALTER TABLE `event_attend` ADD CONSTRAINT `fk_event_attend_person_id` FOREIGN KEY (`person_id`) REFERENCES `person_per` (`per_ID`) ON DELETE RESTRICT;
@@ -1949,3 +2347,48 @@ ALTER TABLE `eventcountnames_evctnm` ADD CONSTRAINT `fk_eventcountnames_evctnm_e
 ALTER TABLE `eventcounts_evtcnt` ADD CONSTRAINT `fk_eventcounts_evtcnt_evtcnt_eventid` FOREIGN KEY (`evtcnt_eventid`) REFERENCES `events_event` (`event_id`) ON DELETE CASCADE;
 
 update version_ver set ver_update_end = now();
+
+CREATE TABLE `expense_category_ecat` (
+  `ecat_ID` int unsigned NOT NULL AUTO_INCREMENT,
+  `ecat_Name` varchar(50) NOT NULL,
+  `ecat_Active` tinyint(1) NOT NULL DEFAULT 1,
+  `ecat_Order` int NOT NULL DEFAULT 0,
+  `ecat_fun_ID` tinyint(3) DEFAULT NULL,
+  PRIMARY KEY (`ecat_ID`),
+  UNIQUE KEY `expense_category_name_uidx` (`ecat_Name`),
+  KEY `expense_category_fund_idx` (`ecat_fun_ID`),
+  CONSTRAINT `fk_expense_category_fund` FOREIGN KEY (`ecat_fun_ID`) REFERENCES `donationfund_fun` (`fun_ID`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `expense_exp` (
+  `exp_ID` int unsigned NOT NULL AUTO_INCREMENT,
+  `exp_Status` varchar(20) NOT NULL DEFAULT 'paid',
+  `exp_Date` date NOT NULL,
+  `exp_Payee` varchar(100) NOT NULL,
+  `exp_ecat_ID` int unsigned NOT NULL,
+  `exp_fun_ID` tinyint(3) DEFAULT NULL,
+  `exp_Amount` decimal(10,2) NOT NULL,
+  `exp_Description` varchar(255) NOT NULL DEFAULT '',
+  `exp_Method` varchar(20) DEFAULT NULL,
+  `exp_Reference` varchar(100) DEFAULT NULL,
+  `exp_PaidDate` date DEFAULT NULL,
+  `exp_Version` int unsigned NOT NULL DEFAULT 1,
+  `exp_CreatedDate` datetime NOT NULL,
+  `exp_EnteredBy` mediumint(9) unsigned NOT NULL,
+  PRIMARY KEY (`exp_ID`),
+  KEY `expense_status_idx` (`exp_Status`),
+  KEY `expense_date_idx` (`exp_Date`),
+  KEY `expense_category_idx` (`exp_ecat_ID`),
+  KEY `expense_fund_idx` (`exp_fun_ID`),
+  CONSTRAINT `fk_expense_category` FOREIGN KEY (`exp_ecat_ID`) REFERENCES `expense_category_ecat` (`ecat_ID`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_expense_fund` FOREIGN KEY (`exp_fun_ID`) REFERENCES `donationfund_fun` (`fun_ID`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO `expense_category_ecat` (`ecat_Name`, `ecat_Order`) VALUES
+  ('Ministry Supplies', 1),
+  ('Food and Hospitality', 2),
+  ('Building and Utilities', 3),
+  ('Office', 4),
+  ('Events', 5),
+  ('Missions and Outreach', 6),
+  ('Other', 7);

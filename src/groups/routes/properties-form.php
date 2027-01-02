@@ -1,5 +1,6 @@
 <?php
 
+use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\model\ChurchCRM\GroupPropMaster;
 use ChurchCRM\model\ChurchCRM\GroupPropMasterQuery;
@@ -7,6 +8,7 @@ use ChurchCRM\model\ChurchCRM\GroupQuery;
 use ChurchCRM\model\ChurchCRM\ListOption;
 use ChurchCRM\model\ChurchCRM\ListOptionQuery;
 use ChurchCRM\Service\CustomFieldService;
+use ChurchCRM\Slim\Middleware\Request\Auth\ManageGroupOrSundaySchoolRoleAuthMiddleware;
 use ChurchCRM\Slim\SlimUtils;
 use ChurchCRM\Utils\CustomFieldUtils;
 use ChurchCRM\Utils\InputUtils;
@@ -57,6 +59,10 @@ $app->get('/{groupID:[0-9]+}/properties/form', function (Request $request, Respo
         return SlimUtils::renderRedirect($response, SystemURLs::getRootPath() . '/groups/dashboard');
     }
 
+    if (!AuthenticationManager::getCurrentUser()->canManageGroup($thisGroup)) {
+        return ManageGroupOrSundaySchoolRoleAuthMiddleware::denyPage($response);
+    }
+
     if (!$thisGroup->getHasSpecialProps()) {
         return SlimUtils::renderRedirect($response, SystemURLs::getRootPath() . '/groups/view/' . $iGroupID);
     }
@@ -78,6 +84,10 @@ $app->post('/{groupID:[0-9]+}/properties/form', function (Request $request, Resp
 
     if ($thisGroup === null) {
         return SlimUtils::renderRedirect($response, SystemURLs::getRootPath() . '/groups/dashboard');
+    }
+
+    if (!AuthenticationManager::getCurrentUser()->canManageGroup($thisGroup)) {
+        return ManageGroupOrSundaySchoolRoleAuthMiddleware::denyPage($response);
     }
 
     if (!$thisGroup->getHasSpecialProps()) {
@@ -116,7 +126,7 @@ $app->post('/{groupID:[0-9]+}/properties/form', function (Request $request, Resp
 
         for ($iPropID = 1; $iPropID <= $numRows; $iPropID++) {
             $aNameFields[$iPropID] = InputUtils::sanitizeText($body[$iPropID . 'name'] ?? '');
-            if (strlen($aNameFields[$iPropID]) === 0) {
+            if ($aNameFields[$iPropID] === '') {
                 $aNameErrors[$iPropID] = true;
                 $bErrorFlag = true;
             } else {
@@ -124,7 +134,9 @@ $app->post('/{groupID:[0-9]+}/properties/form', function (Request $request, Resp
             }
             $aDescFields[$iPropID] = InputUtils::sanitizeText($body[$iPropID . 'desc'] ?? '');
 
-            if (isset($body[$iPropID . 'special'])) {
+            // Only a type 9 (Person from Group) field takes a submitted Special value. For a
+            // type 12 field Special is its allocated list ID, which the form never submits.
+            if (isset($body[$iPropID . 'special']) && (int) $aTypeFields[$iPropID] === 9) {
                 $aSpecialFields[$iPropID] = InputUtils::filterInt($body[$iPropID . 'special']);
                 if ($aSpecialFields[$iPropID] === 0) {
                     $aSpecialErrors[$iPropID] = true;
@@ -168,7 +180,7 @@ $app->post('/{groupID:[0-9]+}/properties/form', function (Request $request, Resp
         $newFieldName = InputUtils::sanitizeText($body['newFieldName'] ?? '');
         $newFieldDesc = InputUtils::sanitizeText($body['newFieldDesc'] ?? '');
 
-        if (strlen($newFieldName) === 0) {
+        if ($newFieldName === '') {
             $bNewNameError = true;
         } else {
             $duplicate = GroupPropMasterQuery::create()
@@ -197,7 +209,7 @@ $app->post('/{groupID:[0-9]+}/properties/form', function (Request $request, Resp
                         ->setName($newFieldName)
                         ->setDescription($newFieldDesc)
                         ->setTypeId($newFieldType);
-                    if ($newFieldType == 12) {
+                    if ($newFieldType === 12) {
                         $maxList = ListOptionQuery::create()->orderById(Criteria::DESC)->findOne();
                         $maxListId = (int) ($maxList?->getId() ?? 0);
                         $newListID = $maxListId > 9 ? $maxListId + 1 : 10;

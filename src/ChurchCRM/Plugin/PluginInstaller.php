@@ -2,6 +2,10 @@
 
 namespace ChurchCRM\Plugin;
 
+use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\model\ChurchCRM\ConfigQuery;
+use ChurchCRM\model\ChurchCRM\PortalGrantQuery;
+use ChurchCRM\Portal\Permissions\PortalCapabilityRegistry;
 use ChurchCRM\Utils\LoggerUtils;
 use ChurchCRM\Utils\VersionUtils;
 
@@ -61,7 +65,7 @@ class PluginInstaller
     public const MAX_ENTRIES = 2000;
 
     /** Allowed file extensions inside a community plugin zip. */
-    private const ALLOWED_EXTENSIONS = [
+    private const array ALLOWED_EXTENSIONS = [
         'php', 'js', 'mjs', 'ts', 'json', 'css', 'html', 'twig', 'md', 'txt',
         'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico',
         'woff', 'woff2', 'ttf', 'eot',
@@ -79,7 +83,7 @@ class PluginInstaller
      * legitimate plugin needs them and several can be executed by PHP-FPM
      * depending on server configuration.
      */
-    private const DENIED_EXTENSIONS = [
+    private const array DENIED_EXTENSIONS = [
         // Dangerous PHP variants — blocked regardless of server config.
         'php3', 'php4', 'php5', 'php6', 'php7', 'php8', 'phar', 'phtml', 'pht',
         // Other server-executable / binary types.
@@ -91,7 +95,7 @@ class PluginInstaller
      * Blocks direct HTTP execution of PHP files while still allowing the
      * app's PSR-4 autoloader to `require` them normally.
      */
-    private const COMMUNITY_HTACCESS = <<<'HTACCESS'
+    private const string COMMUNITY_HTACCESS = <<<'HTACCESS'
 # Defense in depth (GHSA-37mf-vq43-5qp9):
 # Community plugin PHP code is loaded by the app's PSR-4 autoloader.
 # It must never be executed via a direct HTTP request.
@@ -538,7 +542,7 @@ HTACCESS;
     private static function recordProvenance(string $pluginId, array $data): void
     {
         try {
-            \ChurchCRM\dto\SystemConfig::setValue(
+            SystemConfig::setValue(
                 "plugin.{$pluginId}.provenance",
                 (string) json_encode($data)
             );
@@ -553,7 +557,7 @@ HTACCESS;
     private static function setUnverifiedFlag(string $pluginId): void
     {
         try {
-            \ChurchCRM\dto\SystemConfig::setValue("plugin.{$pluginId}.unverified", '1');
+            SystemConfig::setValue("plugin.{$pluginId}.unverified", '1');
         } catch (\Throwable $e) {
             LoggerUtils::getAppLogger()->warning('Could not set unverified flag', [
                 'plugin' => $pluginId,
@@ -565,8 +569,8 @@ HTACCESS;
     private static function clearUnverifiedFlag(string $pluginId): void
     {
         try {
-            \ChurchCRM\dto\SystemConfig::setValue("plugin.{$pluginId}.unverified", '0');
-        } catch (\Throwable $e) {
+            SystemConfig::setValue("plugin.{$pluginId}.unverified", '0');
+        } catch (\Throwable) {
             // Non-fatal — unverified state is advisory.
         }
     }
@@ -574,9 +578,9 @@ HTACCESS;
     private static function clearQuarantine(string $pluginId): void
     {
         try {
-            \ChurchCRM\dto\SystemConfig::setValue("plugin.{$pluginId}.quarantined", '');
-            \ChurchCRM\dto\SystemConfig::setValue("plugin.{$pluginId}.quarantineReason", '');
-        } catch (\Throwable $e) {
+            SystemConfig::setValue("plugin.{$pluginId}.quarantined", '');
+            SystemConfig::setValue("plugin.{$pluginId}.quarantineReason", '');
+        } catch (\Throwable) {
             // Non-fatal.
         }
     }
@@ -599,7 +603,7 @@ HTACCESS;
             // config_cfg.cfg_name is exposed as `Name` via Propel
             // (phpName="Name" in orm/schema.xml). Use filterByName with
             // Criteria::LIKE for the prefix match.
-            $rows = \ChurchCRM\model\ChurchCRM\ConfigQuery::create()
+            $rows = ConfigQuery::create()
                 ->filterByName($prefix . '%', \Propel\Runtime\ActiveQuery\Criteria::LIKE)
                 ->find();
 
@@ -624,8 +628,8 @@ HTACCESS;
     private static function deletePortalGrants(string $pluginId): void
     {
         try {
-            \ChurchCRM\model\ChurchCRM\PortalGrantQuery::create()
-                ->filterByCapability(\ChurchCRM\Portal\Permissions\PortalCapabilityRegistry::pluginKeyPrefix($pluginId) . '%', \Propel\Runtime\ActiveQuery\Criteria::LIKE)
+            PortalGrantQuery::create()
+                ->filterByCapability(PortalCapabilityRegistry::pluginKeyPrefix($pluginId) . '%', \Propel\Runtime\ActiveQuery\Criteria::LIKE)
                 ->delete();
         } catch (\Throwable $e) {
             LoggerUtils::getAppLogger()->warning('Could not delete plugin portal grants', [
@@ -741,13 +745,18 @@ HTACCESS;
             @unlink($tmp);
             throw new \RuntimeException('Plugin zip exceeds the ' . self::MAX_ZIP_BYTES . ' byte download limit.');
         }
-        if ($ok === false || $errno !== 0) {
+        $transportFailed = $ok === false || $errno !== 0;
+        if ($transportFailed || $httpCode < 200 || $httpCode >= 300) {
             @unlink($tmp);
-            throw new \RuntimeException('Plugin download failed.');
-        }
-        if ($httpCode < 200 || $httpCode >= 300) {
-            @unlink($tmp);
-            throw new \RuntimeException('Plugin download failed.');
+            LoggerUtils::getAppLogger()->warning('Plugin download failed', [
+                'httpStatus' => $httpCode,
+                'curlErrno' => $errno,
+                'curlError' => $error,
+            ]);
+            $reason = $transportFailed
+                ? sprintf('cURL error %d (%s)', $errno, $error)
+                : sprintf('HTTP %d', $httpCode);
+            throw new \RuntimeException(sprintf('Plugin download failed (%s).', $reason));
         }
 
         return $tmp;
@@ -844,7 +853,7 @@ HTACCESS;
         try {
             $manifest = json_decode((string) file_get_contents($manifestPath), true, 32);
         } catch (\Throwable $e) {
-            throw new \RuntimeException('Plugin manifest is not valid JSON: ' . $e->getMessage());
+            throw new \RuntimeException('Plugin manifest is not valid JSON: ' . $e->getMessage(), previous: $e);
         }
 
         if (!is_array($manifest)) {
@@ -944,7 +953,7 @@ HTACCESS;
             throw new \RuntimeException('Zip entry is a hidden file: ' . $name);
         }
 
-        $ext = strtolower((string) pathinfo($basename, PATHINFO_EXTENSION));
+        $ext = strtolower(pathinfo($basename, PATHINFO_EXTENSION));
         if ($ext === '') {
             // Allow extension-less LICENSE / README / Makefile style files.
             if (in_array(strtoupper($basename), ['LICENSE', 'README', 'CHANGELOG', 'NOTICE'], true)) {

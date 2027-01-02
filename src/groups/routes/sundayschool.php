@@ -1,5 +1,6 @@
 <?php
 
+use ChurchCRM\Slim\Middleware\Request\Auth\ManageGroupOrSundaySchoolRoleAuthMiddleware;
 use ChurchCRM\Utils\PdfResponse;
 use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemConfig;
@@ -17,6 +18,7 @@ use ChurchCRM\Service\ClassAttendanceService;
 use ChurchCRM\Service\ClassListService;
 use ChurchCRM\Service\FinancialService;
 use ChurchCRM\Service\MpdfRenderer;
+use ChurchCRM\Service\RecurrenceDateGenerator;
 use ChurchCRM\Service\SundaySchoolService;
 use ChurchCRM\Slim\Middleware\Request\Setting\SundaySchoolEnabledMiddleware;
 use ChurchCRM\Utils\FiscalYearUtils;
@@ -33,7 +35,7 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\Routing\RouteCollectorProxy;
 use Slim\Views\PhpRenderer;
 
-$app->group('/sundayschool', function (RouteCollectorProxy $group) {
+$app->group('/sundayschool', function (RouteCollectorProxy $group): void {
 
     // Redirect /groups/sundayschool to dashboard
     $group->get('', function (Request $request, Response $response) {
@@ -44,16 +46,24 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
 
     // Class ids named by ?GroupID=1,2 or, when none is named, every Sunday School class.
     $classIds = function (Request $request): array {
-        $ids = array_values(array_filter(array_map('intval', explode(',', (string) ($request->getQueryParams()['GroupID'] ?? '')))));
+        $ids = array_values(array_filter(array_map(intval(...), explode(',', (string) ($request->getQueryParams()['GroupID'] ?? '')))));
         if ($ids !== []) {
             return $ids;
         }
 
-        return array_map('intval', GroupQuery::create()->filterByType(4)->orderByName()->find()->getPrimaryKeys(false));
+        return array_map(intval(...), GroupQuery::create()->filterByType(4)->orderByName()->find()->getPrimaryKeys(false));
     };
 
     // Class list: teachers, then students with family contacts, for each class. One click, no form.
-    $group->get('/reports/class-list', function (Request $request, Response $response) use ($classIds) {
+    $group->get('/reports/class-list', function (Request $request, Response $response) use ($classIds): Response {
+        $viewer = AuthenticationManager::getCurrentUser();
+        if (!$viewer->isManageGroupsEnabled()) {
+            foreach (GroupQuery::create()->filterById($classIds($request))->find() as $requestedGroup) {
+                if (!$viewer->canManageGroup($requestedGroup)) {
+                    return ManageGroupOrSundaySchoolRoleAuthMiddleware::denyPage($response);
+                }
+            }
+        }
         $pdf = (new MpdfRenderer())->renderToString('class-list', fn (): array => [
             'classes' => ClassListService::classes($classIds($request)),
             'fiscal_year' => FinancialService::formatFiscalYear(FiscalYearUtils::getCurrentFiscalYearId()),
@@ -62,11 +72,15 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
         return PdfResponse::create($response, $pdf, $fileLabel);
     });
 
-    // Class attendance sheet: students and teachers of each chosen class against the Sundays of the school year.
+    $meetingDay = static fn (array $params): string => in_array($params['MeetingDay'] ?? '', RecurrenceDateGenerator::WEEKDAYS, true)
+        ? $params['MeetingDay']
+        : 'Sunday';
+
+    // Class attendance sheet: students and teachers of each chosen class against the class days of the school year.
     // Needs the group-management role of this app.
-    $group->get('/reports/class-attendance', function (Request $request, Response $response) {
+    $group->get('/reports/class-attendance', function (Request $request, Response $response) use ($meetingDay) {
         $query = $request->getQueryParams();
-        $groupIds = array_slice(array_values(array_filter(array_map('intval', explode(',', (string) ($query['GroupID'] ?? ''))))), 0, 50);
+        $groupIds = array_slice(array_values(array_filter(array_map(intval(...), explode(',', (string) ($query['GroupID'] ?? ''))))), 0, 50);
         $first = DateTimeUtils::normalizeDate($query['FirstSunday'] ?? '');
         $last = DateTimeUtils::normalizeDate($query['LastSunday'] ?? '');
         if ($first === '' || $last === '' || $first === '1970-01-01' || $last === '1970-01-01' || $last < $first) {
@@ -86,8 +100,8 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
         $withPictures = InputUtils::filterInt($query['pictures'] ?? '') === 1;
         $fiscalYearId = InputUtils::filterInt($query['FYID'] ?? '') ?: FiscalYearUtils::getCurrentFiscalYearId();
 
-        $pdf = (new MpdfRenderer())->renderToString('class-attendance', function () use ($query, $groupIds, $first, $last, $noSchool, $withPictures, $fiscalYearId): array {
-            $sundays = ClassAttendanceService::sundays($first, $last, $noSchool);
+        $pdf = (new MpdfRenderer())->renderToString('class-attendance', function () use ($query, $groupIds, $first, $last, $noSchool, $withPictures, $fiscalYearId, $meetingDay): array {
+            $sundays = ClassAttendanceService::sundays($first, $last, $noSchool, $meetingDay($query));
 
             return [
                 'classes' => ClassAttendanceService::classes(
@@ -110,7 +124,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
     });
 
     // Sunday School Dashboard
-    $group->get('/dashboard', function (Request $request, Response $response) {
+    $group->get('/dashboard', function (Request $request, Response $response): Response {
         $sundaySchoolService = new SundaySchoolService();
 
         try {
@@ -160,27 +174,32 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
             'families'           => $studentStats['familyCount'],
             'maleKids'           => $studentStats['maleKids'],
             'femaleKids'         => $studentStats['femaleKids'],
-            'canManageGroups'    => AuthenticationManager::getCurrentUser()->isManageGroupsEnabled(),
+            'canManageGroups'    => AuthenticationManager::getCurrentUser()->canManageSundaySchool(),
+            'canManageAllGroups' => AuthenticationManager::getCurrentUser()->isManageGroupsEnabled(),
         ];
 
         return $renderer->render($response, 'sundayschool/dashboard.php', $pageArgs);
     });
 
     // Sunday School Class View
-    $group->get('/class/{id:[0-9]+}', function (Request $request, Response $response, array $args) {
+    $group->get('/class/{id:[0-9]+}', function (Request $request, Response $response, array $args): Response {
         $sundaySchoolService = new SundaySchoolService();
 
         $iGroupId   = (int) $args['id'];
         $iGroupName = 'Unknown';
 
+        $currentUser      = AuthenticationManager::getCurrentUser();
         $thisGroup = GroupQuery::create()->findPk($iGroupId);
         if ($thisGroup !== null) {
+            if (!$currentUser->canManageGroup($thisGroup)) {
+                return ManageGroupOrSundaySchoolRoleAuthMiddleware::denyPage($response);
+            }
             $iGroupName = $thisGroup->getName();
         }
 
         // ---- Group metadata (properties, status, description) ---- //
-        $currentUser      = AuthenticationManager::getCurrentUser();
-        $bCanManageGroups = $currentUser->isManageGroupsEnabled();
+        $bCanManageGroups = $currentUser->canManageSundaySchool();
+        $bCanManageAllGroups = $currentUser->isManageGroupsEnabled();
 
         // Assigned properties (record2property_r2p, class = 'g')
         $rsAssignedRows        = [];
@@ -196,14 +215,15 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
                 'pro_Name'   => $propDef->getProName(),
                 'r2p_Value'  => $rec->getPropertyValue(),
                 'pro_Prompt' => (string) $propDef->getProPrompt(),
+                'active'     => $propDef->getProActive(),
                 'prt_Name'   => $propType ? $propType->getPrtName() : '',
                 'pro_prt_ID' => $propDef->getProPrtId(),
             ];
             $rsAssignedPropertyIds[] = $rec->getPropertyId();
         }
-        usort($rsAssignedRows, fn ($a, $b) => [$a['prt_Name'], $a['pro_Name']] <=> [$b['prt_Name'], $b['pro_Name']]);
+        usort($rsAssignedRows, fn (array $a, array $b): int => [$a['prt_Name'], $a['pro_Name']] <=> [$b['prt_Name'], $b['pro_Name']]);
 
-        $allGroupPropertyDefs = PropertyQuery::create()->filterByProClass('g')->orderByProName()->find();
+        $allGroupPropertyDefs = PropertyQuery::create()->filterByProClass('g')->filterByProActive(true)->orderByProName()->find();
 
         // Group-specific custom properties (groupprop_master)
         $groupSpecificProps = [];
@@ -253,7 +273,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
         foreach ($groupEvents as $evt) {
             $eventIds[] = $evt->getId();
         }
-        if (!empty($eventIds)) {
+        if ($eventIds !== []) {
             foreach (KioskAssignmentQuery::create()->filterByEventId($eventIds)->find() as $ka) {
                 $kioskEventSet[(int) $ka->getEventId()] = true;
             }
@@ -298,6 +318,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
             'iGroupName'             => $iGroupName,
             'thisGroup'              => $thisGroup,
             'bCanManageGroups'       => $bCanManageGroups,
+            'bCanManageAllGroups'    => $bCanManageAllGroups,
             'rsAssignedRows'         => $rsAssignedRows,
             'rsAssignedPropertyIds'  => $rsAssignedPropertyIds,
             'allGroupPropertyDefs'   => $allGroupPropertyDefs,
@@ -319,7 +340,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
     });
 
     // Sunday School Reports
-    $group->get('/reports', function (Request $request, Response $response) {
+    $group->get('/reports', function (Request $request, Response $response): Response {
         $currentUser = AuthenticationManager::getCurrentUser();
 
         $groups = GroupQuery::create()
@@ -343,7 +364,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
         $pageArgs = [
             'sRootPath'          => SystemURLs::getRootPath(),
             'sPageTitle'         => gettext('Attendance Sheet'),
-            'sPageSubtitle'      => gettext('A weekly sign-in grid for the school year, one column for each Sunday'),
+            'sPageSubtitle'      => gettext('A weekly sign-in grid for the school year, one column for each class day'),
             'aBreadcrumbs'       => PageHeader::breadcrumbs([
                 [gettext('Group Reports'), '/groups/reports'],
                 [gettext('Attendance Sheet')],
@@ -352,12 +373,13 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
             'selectedGroupId'    => (int) ($request->getQueryParams()['GroupID'] ?? 0),
             'calDates'           => $calDates,
             'sDatePickerFormat'  => DateTimeUtils::datePickerFormat(),
+            'weekdays'           => RecurrenceDateGenerator::WEEKDAYS,
         ];
 
         return $renderer->render($response, 'sundayschool/reports.php', $pageArgs);
     });
 
-    $group->post('/reports', function (Request $request, Response $response) {
+    $group->post('/reports', function (Request $request, Response $response) use ($meetingDay) {
         $post = $request->getParsedBody();
         $currentUser = AuthenticationManager::getCurrentUser();
 
@@ -398,7 +420,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
         }
         $aGrpID = implode(',', $groupIds);
 
-        if (empty($groupIds) || $aGrpID === '0') {
+        if ($groupIds === [] || $aGrpID === '0') {
             // Re-render form with error - redirect back to GET
             return $response
                 ->withHeader('Location', SystemURLs::getRootPath() . '/groups/sundayschool/reports?error=nogroup')
@@ -410,6 +432,7 @@ $app->group('/sundayschool', function (RouteCollectorProxy $group) {
 
         $url = 'groups/sundayschool/reports/class-attendance?GroupID=' . $aGrpID
             . '&FYID=' . $iFYID
+            . '&MeetingDay=' . $meetingDay($post)
             . '&FirstSunday=' . $dFirstSunday
             . '&LastSunday=' . $dLastSunday;
         for ($i = 1; $i <= 8; $i++) {

@@ -5,10 +5,12 @@ namespace ChurchCRM\Service;
 use ChurchCRM\Authorization\Scope;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\Exceptions\FamilyMergeBlockedException;
+use ChurchCRM\model\ChurchCRM\CanadianDonationReceiptQuery;
 use ChurchCRM\model\ChurchCRM\EmailLogQuery;
 use ChurchCRM\model\ChurchCRM\Family;
 use ChurchCRM\model\ChurchCRM\FamilyCustomQuery;
 use ChurchCRM\model\ChurchCRM\FamilyEmailMoveQuery;
+use ChurchCRM\model\ChurchCRM\FamilyImportantDateQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\FamilyRelationshipQuery;
 use ChurchCRM\model\ChurchCRM\Map\FamilyTableMap;
@@ -33,7 +35,7 @@ use Propel\Runtime\Propel;
  * Merges two family records that are the same household into one surviving family.
  *
  * The duplicate family's members move into the winner and everything keyed to the duplicate
- * family (pledges and payments, notes, properties, custom fields, email history, the family
+ * family (pledges and payments, notes, properties, custom fields, important dates, email history, the family
  * email move log) re-points to the winner inside one transaction. The duplicate family is then
  * removed only when nothing points at it any more; otherwise the merge rolls back and both
  * families are untouched. The merge is one-way; a note on the winner records who merged which
@@ -44,11 +46,11 @@ use Propel\Runtime\Propel;
  */
 final class FamilyMergeService
 {
-    public const NOTE_TYPE = 'merge';
-    public const TAKE_DUPLICATE = 'duplicate';
+    public const string NOTE_TYPE = 'merge';
+    public const string TAKE_DUPLICATE = 'duplicate';
 
     /** Geocoding follows the address it was computed from. */
-    private const ADDRESS_GEOCODE_COLUMNS = ['Latitude', 'Longitude', 'GeocodeTriedAt'];
+    private const array ADDRESS_GEOCODE_COLUMNS = ['Latitude', 'Longitude', 'GeocodeTriedAt'];
 
     /**
      * What the merge would do, for the confirmation screen.
@@ -126,13 +128,13 @@ final class FamilyMergeService
         $plan = [
             'winner' => $this->summary($winner, count($winnerMembers)),
             'duplicate' => $this->summary($duplicate, count($duplicateMembers)),
-            'blockers' => $this->blockers($winner, $duplicate),
+            'blockers' => $this->blockers($winner, $duplicate, $con),
             'conflicts' => $conflicts,
             'fills' => $fills,
             'members' => array_map(fn (Person $member): array => [
                 'id' => (int) $member->getId(),
                 'name' => $member->getFullName(),
-                'role' => (string) $member->getFamilyRoleName(),
+                'role' => $member->getFamilyRoleName(),
                 'url' => $member->getViewURI(),
                 'deceased' => $member->isDeceased(),
             ], $duplicateMembers),
@@ -146,6 +148,7 @@ final class FamilyMergeService
                 [trim((string) $winner->getScanCheck()), trim((string) $winner->getScanCredit())],
                 [trim((string) $duplicate->getScanCheck()), trim((string) $duplicate->getScanCredit())],
             ],
+            'canadianReceipts' => array_map(intval(...), CanadianDonationReceiptQuery::create()->filterByFamId($duplicateId)->orderById()->select(['Id'])->find($con)->toArray()),
         ]);
 
         return $plan;
@@ -205,7 +208,7 @@ final class FamilyMergeService
                 PersonDeletionService::lockFamily($familyId, $con);
             }
             PersonDeletionService::lockPeople(
-                array_map('intval', PersonQuery::create()->filterByFamId($familyIds, Criteria::IN)->select(['Id'])->find($con)->toArray()),
+                [...array_map(intval(...), PersonQuery::create()->filterByFamId($familyIds, Criteria::IN)->select(['Id'])->find($con)->toArray()), $actorId],
                 $con,
             );
             $customFields = new CustomFieldService();
@@ -244,11 +247,11 @@ final class FamilyMergeService
             $this->mergeProfile($winner, $duplicate, $taken, $actorId, $con);
             $this->moveProperties($winnerId, $duplicateId, $taken, $con);
             $this->moveMembers($winner, $duplicateId, $actorId, $con);
-            $this->moveHistory($winnerId, $duplicateId, $actorId, $con);
+            $movedReceiptSerials = $this->moveHistory($winnerId, $duplicateId, $actorId, $con);
             $this->moveRelationships($winnerId, $duplicateId, $con);
             $this->applyPortalGrants($winnerId, $duplicateId, $plan, $taken, $con);
 
-            $this->writeAuditNote($winner, $duplicate, $plan, $taken, $actorId, $con);
+            $this->writeAuditNote($winner, $duplicate, $plan, $taken, $movedReceiptSerials, $actorId, $con);
 
             $this->assertNothingPointsAt($duplicateId, $con);
             FamilyCustomQuery::create()->filterByFamId($duplicateId)->delete($con);
@@ -383,13 +386,19 @@ final class FamilyMergeService
      *
      * @return list<string>
      */
-    private function blockers(Family $winner, Family $duplicate): array
+    private function blockers(Family $winner, Family $duplicate, ?ConnectionInterface $con): array
     {
         if ((int) $winner->getId() === (int) $duplicate->getId()) {
             return [gettext('Choose two different families to merge.')];
         }
 
-        return [];
+        $blockers = [];
+
+        if ((new ImportantDateService())->mergeHasConflictingDates($winner, $duplicate, $con)) {
+            $blockers[] = gettext('Both records have an important date of the same single-date type. Resolve the dates before merging.');
+        }
+
+        return $blockers;
     }
 
     /**
@@ -419,13 +428,7 @@ final class FamilyMergeService
         $key = static fn (Person $person): string => mb_strtolower(trim((string) $person->getFirstName()) . "\x1F" . trim((string) $person->getLastName()));
         $birthDate = static fn (Person $person): array => [(int) $person->getBirthYear(), (int) $person->getBirthMonth(), (int) $person->getBirthDay()];
         $compatible = static function (array $a, array $b): bool {
-            foreach ([0, 1, 2] as $part) {
-                if ($a[$part] > 0 && $b[$part] > 0 && $a[$part] !== $b[$part]) {
-                    return false;
-                }
-            }
-
-            return true;
+            return array_all([0, 1, 2], static fn (int $part): bool => $a[$part] <= 0 || $b[$part] <= 0 || $a[$part] === $b[$part]);
         };
 
         $pairs = [];
@@ -460,7 +463,9 @@ final class FamilyMergeService
         $kinds = [
             gettext('Members') => count($duplicateMembers),
             gettext('Pledges and payments') => PledgeQuery::create()->filterByFamId($id)->count($con),
+            self::canadianReceiptsLabel() => CanadianDonationReceiptQuery::create()->filterByFamId($id)->count($con),
             gettext('Notes') => NoteQuery::create()->filterByFamId($id)->count($con),
+            gettext('Important Dates') => FamilyImportantDateQuery::create()->filterByFamilyId($id)->count($con),
             gettext('Properties') => count($this->familyProperties($id, $con)),
             gettext('Email History') => EmailLogQuery::create()->filterByFamId($id)->count($con),
             gettext('Family email moves') => FamilyEmailMoveQuery::create()->filterByFamilyId($id)->count($con),
@@ -490,7 +495,7 @@ final class FamilyMergeService
             $warnings[] = sprintf(gettext('The %s family is inactive. The kept family stays active.'), (string) $duplicate->getName());
         }
 
-        $headRoles = array_map('intval', array_filter(explode(',', (string) SystemConfig::getValue('sDirRoleHead')), 'is_numeric'));
+        $headRoles = array_map(intval(...), array_filter(explode(',', (string) SystemConfig::getValue('sDirRoleHead')), is_numeric(...)));
         $heads = array_values(array_filter([...$winnerMembers, ...$duplicateMembers], static fn (Person $member): bool => in_array((int) $member->getFmrId(), $headRoles, true)));
         if (count($heads) > 1) {
             $warnings[] = sprintf(
@@ -610,26 +615,29 @@ final class FamilyMergeService
         }
         PersonQuery::create()->filterByFamId($duplicateId)->update([
             'FamId' => $winnerId,
+            'IsGuardian' => false,
             'DateLastEdited' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'),
             'EditedBy' => $actorId,
         ], $con);
     }
 
     /**
-     * Giving, notes, email history and the family email move log.
+     * Giving, Canadian receipts, notes, email history and the family email move log.
+     *
+     * @return list<string> Canadian receipt serials moved to the winner
      */
-    private function moveHistory(int $winnerId, int $duplicateId, int $actorId, ConnectionInterface $con): void
+    private function moveHistory(int $winnerId, int $duplicateId, int $actorId, ConnectionInterface $con): array
     {
         // Giving is keyed to the family: statements, envelopes and pledge reports follow the winner.
-        PledgeQuery::create()->filterByFamId($duplicateId)->update([
-            'FamId' => $winnerId,
-            'DateLastEdited' => (new \DateTimeImmutable())->format('Y-m-d'),
-            'EditedBy' => $actorId,
-        ], $con);
+        (new GivingAttributionService($actorId))->moveFamilyDonations($duplicateId, $winnerId, $con);
+        $movedReceiptSerials = CanadianDonationReceiptService::mergeFamilyReceipts($duplicateId, $winnerId, $actorId, $con);
         NoteQuery::create()->filterByFamId($duplicateId)->update(['FamId' => $winnerId], $con);
+        FamilyImportantDateQuery::create()->filterByFamilyId($duplicateId)->update(['FamilyId' => $winnerId], $con);
         // eml_fam_ID cascades on delete: re-pointing keeps the history.
         EmailLogQuery::create()->filterByFamId($duplicateId)->update(['FamId' => $winnerId], $con);
         FamilyEmailMoveQuery::create()->filterByFamilyId($duplicateId)->update(['FamilyId' => $winnerId], $con);
+
+        return $movedReceiptSerials;
     }
 
     /**
@@ -696,8 +704,14 @@ final class FamilyMergeService
         if (PledgeQuery::create()->filterByFamId($duplicateId)->exists($con)) {
             $left[] = gettext('Pledges and payments');
         }
+        if (CanadianDonationReceiptQuery::create()->filterByFamId($duplicateId)->exists($con)) {
+            $left[] = self::canadianReceiptsLabel();
+        }
         if (NoteQuery::create()->filterByFamId($duplicateId)->exists($con)) {
             $left[] = gettext('Notes');
+        }
+        if (FamilyImportantDateQuery::create()->filterByFamilyId($duplicateId)->exists($con)) {
+            $left[] = gettext('Important Dates');
         }
         if ($this->familyProperties($duplicateId, $con) !== []) {
             $left[] = gettext('Properties');
@@ -843,8 +857,9 @@ final class FamilyMergeService
     /**
      * @param array<string, mixed> $plan
      * @param list<string> $taken
+     * @param list<string> $movedReceiptSerials
      */
-    private function writeAuditNote(Family $winner, Family $duplicate, array $plan, array $taken, int $actorId, ConnectionInterface $con): void
+    private function writeAuditNote(Family $winner, Family $duplicate, array $plan, array $taken, array $movedReceiptSerials, int $actorId, ConnectionInterface $con): void
     {
         $actor = PersonQuery::create()->findPk($actorId, $con);
         $intro = sprintf(
@@ -879,6 +894,9 @@ final class FamilyMergeService
             }
         }
         $takenLabels = [...$takenLabels, ...array_column($plan['fills'], 'label')];
+        if ($movedReceiptSerials !== []) {
+            $private[] = sprintf(gettext('Canadian receipt serials moved: %s'), implode(', ', $movedReceiptSerials));
+        }
         if ($takenLabels !== []) {
             $private[] = sprintf(gettext('Values taken from the duplicate family: %s'), implode(', ', $takenLabels));
         }
@@ -889,13 +907,19 @@ final class FamilyMergeService
         }
     }
 
+    private static function canadianReceiptsLabel(): string
+    {
+        return gettext('Canadian donation receipts');
+    }
+
     /**
-     * Giving, notes and email history are not visible to every staff member who can open the family.
+     * Giving, Canadian receipts, notes and email history are not visible to every staff member who can open the family.
      */
     private function moveIsRestricted(string $label): bool
     {
         return in_array($label, [
             gettext('Pledges and payments'),
+            self::canadianReceiptsLabel(),
             gettext('Notes'),
             gettext('Email History'),
         ], true);

@@ -3,7 +3,6 @@
 use ChurchCRM\Service\DemoCanadaService;
 use ChurchCRM\Service\DemoDataService;
 use ChurchCRM\Service\InstallSetupService;
-use ChurchCRM\Service\TelemetryService;
 use ChurchCRM\Slim\SlimUtils;
 use ChurchCRM\Utils\LoggerUtils;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
@@ -45,7 +44,7 @@ $app->group('/api/demo', function (RouteCollectorProxy $group): void {
         $logger = LoggerUtils::getAppLogger();
 
         $body = $request->getParsedBody();
-        $force = isset($body['force']) ? (bool)$body['force'] : false;
+        $force = isset($body['force']) && (bool)$body['force'];
         $profile = ($body['profile'] ?? '') === DemoCanadaService::PROFILE ? DemoCanadaService::PROFILE : '';
 
         // Retrying a failed giving import re-runs the idempotent demo import on the loaded demo.
@@ -78,15 +77,11 @@ $app->group('/api/demo', function (RouteCollectorProxy $group): void {
                 'imported' => $result['imported'],
                 'warnings' => $result['warnings'],
                 'errors' => $result['errors'],
-                'elapsedSeconds' => isset($duration) ? round($duration, 2) : null
+                'elapsedSeconds' => round($duration, 2)
             ];
 
             // Log final counts for visibility (groups + sunday_schools plus other counters)
             $logger->info('Admin demo data import completed', ['imported' => $result['imported']]);
-
-            if ($result['success']) {
-                TelemetryService::captureDataChoice('demo');
-            }
 
             // Return 500 status code if the import failed
             $statusCode = $result['success'] ? 200 : 500;

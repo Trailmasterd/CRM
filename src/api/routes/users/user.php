@@ -4,6 +4,8 @@ use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\model\ChurchCRM\User;
 use ChurchCRM\model\ChurchCRM\UserConfig;
 use ChurchCRM\model\ChurchCRM\UserConfigQuery;
+use ChurchCRM\model\ChurchCRM\UserConfigDefaultQuery;
+use ChurchCRM\Service\OwnerService;
 use ChurchCRM\Slim\Middleware\Api\UserMiddleware;
 use ChurchCRM\Slim\SlimUtils;
 use Psr\Http\Message\ResponseInterface as Response;
@@ -24,12 +26,17 @@ $app->group('/user/{userId:[0-9]+}', function (RouteCollectorProxy $group): void
  *     @OA\Parameter(name="userId", in="path", required=true, @OA\Schema(type="integer")),
  *     @OA\Response(response=200, description="New API key",
  *         @OA\JsonContent(@OA\Property(property="apiKey", type="string"))
- *     )
+ *     ),
+ *     @OA\Response(response=403, description="Only the Owner can change the Owner's login")
  * )
  */
 function genAPIKey(Request $request, Response $response, array $args): Response
 {
     $user = $request->getAttribute('user');
+    $ownerReason = OwnerService::protectedReason($user, AuthenticationManager::getCurrentUser());
+    if ($ownerReason !== null) {
+        return SlimUtils::renderErrorJSON($response, $ownerReason, [], 403);
+    }
     $key = $user->issueApiKey();
     $user->save();
     $user->createTimeLineNote('api-key-regen');
@@ -50,14 +57,19 @@ function genAPIKey(Request $request, Response $response, array $args): Response
  *     ),
  *     @OA\Response(response=200, description="Updated config key/value pair"),
  *     @OA\Response(response=400, description="A string value is required"),
- *     @OA\Response(response=403, description="This setting is administrator-only"),
+ *     @OA\Response(response=403, description="This setting is administrator-only, or the login is the Owner's"),
  *     @OA\Response(response=404, description="Unknown user configuration key")
  * )
+ * @param array<string, mixed> $args
  */
 function updateUserConfig(Request $request, Response $response, array $args): Response
 {
     /** @var User $user */
     $user = $request->getAttribute('user');
+    $ownerReason = OwnerService::protectedReason($user, AuthenticationManager::getCurrentUser());
+    if ($ownerReason !== null) {
+        return SlimUtils::renderErrorJSON($response, $ownerReason, [], 403);
+    }
     $name = (string) $args['key'];
     $input = $request->getParsedBody();
 
@@ -76,8 +88,7 @@ function updateUserConfig(Request $request, Response $response, array $args): Re
         // Clone the default when the per-user row does not exist, but
         // authorize BEFORE cloning so a denied request cannot create a new
         // security-sensitive setting.
-        $default = UserConfigQuery::create()
-            ->filterByPeronId(0)
+        $default = UserConfigDefaultQuery::create()
             ->filterByName($name)
             ->findOne();
         if ($default === null) {

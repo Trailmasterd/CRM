@@ -33,7 +33,7 @@ const PUBLIC_REGISTER_MAX_PEOPLE = 20;
  */
 function throttlePublicRegistration(Response $response): ?Response
 {
-    $limiter = new RateLimiter('public-register.ip', 20, 3600);
+    $limiter = new RateLimiter('public-register.ip', 10, 3600);
     $client = RateLimiter::clientIpKey();
     if ($limiter->attempt($client)) {
         return null;
@@ -41,7 +41,7 @@ function throttlePublicRegistration(Response $response): ?Response
 
     return SlimUtils::renderErrorJSON(
         $response->withHeader('Retry-After', (string) max(1, $limiter->availableIn($client))),
-        gettext('Too many registrations from this IP address'),
+        gettext('Too many registrations. Please try again in a few minutes.'),
         [],
         429
     );
@@ -135,7 +135,7 @@ function registerFamilyAPI(Request $request, Response $response, array $args): R
             $familyMetadata[$key] = InputUtils::sanitizeAndEscapeText($value);
         } elseif (is_array($value) && $key === 'people') {
             // Sanitize nested people array
-            $familyMetadata[$key] = array_map(function ($person) {
+            $familyMetadata[$key] = array_map(function ($person): array {
                 $sanitized = [];
                 foreach ($person as $pKey => $pValue) {
                     if (is_string($pValue)) {
@@ -215,7 +215,7 @@ function registerFamilyAPI(Request $request, Response $response, array $args): R
         }
 
         if (!$person->validate()) {
-            LoggerUtils::getAppLogger()->error('Public Reg Error with the following data: ' . json_encode($personMetaData));
+            LoggerUtils::getAppLogger()->error('Public registration failed validation', ['fields' => array_map(static fn ($failure): string => $failure->getPropertyPath(), iterator_to_array($person->getValidationFailures()))]);
 
             return SlimUtils::renderJSON($response, ['error' => gettext('Validation Error'),
                 'failures' => ORMUtils::getValidationErrors($person->getValidationFailures())], 401);

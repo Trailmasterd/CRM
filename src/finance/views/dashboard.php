@@ -1,7 +1,6 @@
 <?php
 
 use ChurchCRM\Authentication\AuthenticationManager;
-use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\Service\DonationFundService;
 use ChurchCRM\Utils\CurrencyFormatter;
@@ -303,7 +302,7 @@ $sRootPath = SystemURLs::getRootPath();
                     <a href="<?= $sRootPath ?>/finance/reports/year-end?year=<?= (int) $yearEnd['year'] ?>" class="btn btn-primary w-100">
                         <i class="fa-solid fa-envelope-open-text me-1"></i><?= gettext('Prepare Giving Statements') ?>
                     </a>
-                    <?php if (AuthenticationManager::getCurrentUser()->isAdmin()) : ?>
+                    <?php if (AuthenticationManager::getCurrentUser()->isManageFinanceSettingsEnabled()) : ?>
                     <a href="<?= $sRootPath ?>/finance/statements/settings" class="btn btn-ghost-secondary w-100 mt-2">
                         <i class="fa-solid fa-file-invoice me-1"></i><?= gettext('Statement Settings') ?>
                     </a>

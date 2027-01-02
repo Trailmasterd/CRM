@@ -42,14 +42,14 @@ class AppIntegrityService
         // when multiple callers (status + message + files) all need the data.
         // No session cache: the check only runs on a few admin pages and
         // must always reflect the current state of files on disk.
-        if (AppIntegrityService::$IntegrityCheckDetails !== null) {
-            return AppIntegrityService::$IntegrityCheckDetails;
+        if (self::$IntegrityCheckDetails !== null) {
+            return self::$IntegrityCheckDetails;
         }
 
         $verificationResult = AppIntegrityService::verifyApplicationIntegrity();
-        AppIntegrityService::$IntegrityCheckDetails = (object) $verificationResult;
+        self::$IntegrityCheckDetails = (object) $verificationResult;
 
-        return AppIntegrityService::$IntegrityCheckDetails;
+        return self::$IntegrityCheckDetails;
     }
 
     public static function getIntegrityCheckStatus(): string
@@ -311,7 +311,13 @@ class AppIntegrityService
                 telemetryName: 'GD library (image handling)',
             ),
             new Prerequisite('fileinfo', gettext('FileInfo extension (image file types)'), fn (): bool => function_exists('finfo_open') || function_exists('mime_content_type'), telemetryName: 'FileInfo extension (image file types)'),
-            new Prerequisite('curl', 'cURL', fn (): bool => function_exists('curl_init')),
+            new Prerequisite(
+                'curl',
+                'cURL',
+                fn (): bool => function_exists('curl_init'),
+                soft: true,
+                warningMessage: gettext('Cloud backups, plugin installs, Mailchimp and some upgrades will not work until your web host enables the cURL PHP extension.'),
+            ),
             new Prerequisite(
                 'gettext',
                 gettext('gettext (translations)'),
@@ -342,7 +348,7 @@ class AppIntegrityService
     /**
      * @return Prerequisite[]
      */
-    public static function getUnmetPrerequisites(): array
+    public static function getUnmetPrerequisites(bool $includeSoft = false): array
     {
         $allPrerequisites = array_merge(
             AppIntegrityService::getApplicationPrerequisites(),
@@ -356,9 +362,7 @@ class AppIntegrityService
         if ($unmet !== []) {
             self::getIntegrityCheckData();
         }
-        $unmet = array_filter($unmet, fn (Prerequisite $prereq): bool => !$prereq->isSoft());
-
-        return $unmet;
+        return $includeSoft ? $unmet : array_filter($unmet, fn (Prerequisite $prereq): bool => !$prereq->isSoft());
     }
 
     private static function reportInstallGaps(array $missingFiles, array $changedFiles): void
@@ -439,7 +443,7 @@ class AppIntegrityService
                 $rootPath = '';
                 try {
                     $rootPath = SystemURLs::getRootPath();
-                } catch (\Exception $e) {
+                } catch (\Exception) {
                     $rootPath = $GLOBALS['CHURCHCRM_SETUP_ROOT_PATH'] ?? '';
                 }
 
@@ -577,7 +581,7 @@ class AppIntegrityService
                         $thumbFiles = @scandir($fullPath);
                         if ($thumbFiles !== false) {
                             foreach ($thumbFiles as $thumbFile) {
-                                if ($thumbFile === '.' || $thumbFile === '..' || $thumbFile === '.gitkeep') {
+                                if (in_array($thumbFile, ['.', '..', '.gitkeep'], true)) {
                                     continue;
                                 }
                                 $thumbFullPath = $fullPath . '/' . $thumbFile;
@@ -619,7 +623,6 @@ class AppIntegrityService
             '/^composer\.lock$/',
             '/^Include\/Config\.php$/',
             '/^Include\/SystemID\.php$/',
-            '/^Include\/TelemetryMilestones\.php$/',
             '/^propel\/propel\.php$/',
             '/^integrityCheck\.json$/',
             '/^Images\/Person\/thumbnails\//',
@@ -647,13 +650,7 @@ class AppIntegrityService
             '/^Include\/cache\//',
         ];
 
-        foreach ($excludePatterns as $pattern) {
-            if (preg_match($pattern, $relativePath)) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any($excludePatterns, static fn (string $pattern): bool => preg_match($pattern, $relativePath) === 1);
     }
 
     /**

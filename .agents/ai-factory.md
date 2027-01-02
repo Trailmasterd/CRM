@@ -91,7 +91,7 @@ pauses the lane until its reset.
 
 ## PR contract
 
-- CI quick (`build-test-package`) is the shipping gate.
+- Pull request CI (`build-test-package.yml`, check `test-summary`) is the shipping gate.
 - The lane watches its own PR after opening it. On red CI it makes at
   most two fix attempts on the same branch; after that the issue goes
   `agent:blocked` with the failing checks named.
@@ -100,6 +100,9 @@ pauses the lane until its reset.
   comment. A lane never reviews its own builds.
 - Open the PR as a draft. Flip it to Ready when the work is complete:
   Ready is what starts the full CI.
+- A review that requests changes puts the PR back to draft, and the author
+  moves it to Ready once the changes are pushed. A Comment review leaves
+  the draft state alone. CodeRabbit never changes it.
 - `safe-to-merge` never authorizes you to merge. Merges are always
   George's (dawoudio's) click.
 

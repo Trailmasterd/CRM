@@ -1,9 +1,11 @@
 <?php
 use ChurchCRM\dto\SystemURLs;
+use ChurchCRM\model\ChurchCRM\FundRaiser;
+use ChurchCRM\Utils\CSRFUtils;
 use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\InputUtils;
 
-$sRootPath = $sRootPath ?? SystemURLs::getRootPath();
+$sRootPath ??= SystemURLs::getRootPath();
 require SystemURLs::getDocumentRoot() . '/Include/Header.php';
 
 // Stat widgets
@@ -13,7 +15,7 @@ $itemsThisYear  = (int) ($widgetStats['itemsThisYear']  ?? 0);
 $buyersThisYear = (int) ($widgetStats['buyersThisYear'] ?? 0);
 
 // Helpers (assigned as closures to avoid global function redeclaration errors)
-$frDateRange = static function (\ChurchCRM\model\ChurchCRM\FundRaiser $fr, string $fmt): string {
+$frDateRange = static function (FundRaiser $fr, string $fmt): string {
     $start = $fr->getDate();
     $end   = $fr->getEndDate();
     if ($start === null) {
@@ -186,7 +188,7 @@ $fundraiserTableTitle = $filterStatus !== ''
         </thead>
         <tbody>
         <?php
-        $csrfFundraiserDeleteField = \ChurchCRM\Utils\CSRFUtils::getTokenInputField('fundraiser_delete');
+        $csrfFundraiserDeleteField = CSRFUtils::getTokenInputField('fundraiser_delete');
         ?>
         <?php foreach ($activeFundraisers as $fundraiser):
             $frId    = $fundraiser->getId();

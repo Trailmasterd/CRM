@@ -9,14 +9,28 @@ use ChurchCRM\model\ChurchCRM\EventTypeQuery;
 use ChurchCRM\model\ChurchCRM\GroupQuery;
 use ChurchCRM\Service\FlashService;
 use ChurchCRM\Slim\Middleware\Request\Auth\AddEventsRoleAuthMiddleware;
+use ChurchCRM\Utils\DateTimeUtils;
 use ChurchCRM\Utils\InputUtils;
 use ChurchCRM\view\PageHeader;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\Views\PhpRenderer;
 
+$formatEventTypeRecurrence = static function (EventType $eventType): string {
+    switch ($eventType->getDefRecurType()) {
+        case 'weekly':
+            return sprintf(gettext('Weekly on %s'), gettext($eventType->getDefRecurDOW() . 's'));
+        case 'monthly':
+            return sprintf(gettext('Monthly on %s'), DateTimeUtils::formatDayOfMonth((int) $eventType->getDefRecurDOM()));
+        case 'yearly':
+            return sprintf(gettext('Yearly on %s'), DateTimeUtils::formatMonthDay($eventType->getDefRecurDOY('Y-m-d')));
+        default:
+            return gettext('None');
+    }
+};
+
 // GET /event/types — list all event types
-$app->get('/types', function (Request $request, Response $response) {
+$app->get('/types', function (Request $request, Response $response) use ($formatEventTypeRecurrence): Response {
     $eventTypes = EventTypeQuery::create()->orderById()->find();
     $rows = [];
 
@@ -31,21 +45,7 @@ $app->get('/types', function (Request $request, Response $response) {
             $displayTime = '';
         }
 
-        $recurType = $et->getDefRecurType();
-        switch ($recurType) {
-            case 'weekly':
-                $recurText = gettext('Weekly on') . ' ' . gettext($et->getDefRecurDOW() . 's');
-                break;
-            case 'monthly':
-                $recurText = gettext('Monthly on') . ' ' . date('jS', mktime(0, 0, 0, 1, (int) $et->getDefRecurDOM(), 2000));
-                break;
-            case 'yearly':
-                $doy = $et->getDefRecurDOY('Y-m-d');
-                $recurText = gettext('Yearly on') . ' ' . mb_substr((string) $doy, 5);
-                break;
-            default:
-                $recurText = gettext('None');
-        }
+        $recurText = $formatEventTypeRecurrence($et);
 
         // Count names
         $countNames = EventCountNameQuery::create()
@@ -89,7 +89,7 @@ $app->get('/types', function (Request $request, Response $response) {
 })->add(new AddEventsRoleAuthMiddleware());
 
 // GET /event/types/new — create new event type form
-$app->get('/types/new', function (Request $request, Response $response) {
+$app->get('/types/new', function (Request $request, Response $response): Response {
     $renderer = new PhpRenderer(__DIR__ . '/../views/');
 
     return $renderer->render($response, 'types-new.php', [
@@ -126,7 +126,7 @@ $app->post('/types/new', function (Request $request, Response $response) {
     $eDOM = InputUtils::sanitizeText($body['newEvtRecurDOM'] ?? '');
     $eDOY = InputUtils::sanitizeText($body['newEvtRecurDOY'] ?? '');
     $eCntLst = $body['newEvtTypeCntLst'] ?? '';
-    $eCntArray = array_filter(array_map('trim', explode(',', $eCntLst)));
+    $eCntArray = array_filter(array_map(trim(...), explode(',', $eCntLst)));
 
     $eventType = new EventType();
     $eventType->setName($eName);
@@ -171,7 +171,7 @@ $app->post('/types/new', function (Request $request, Response $response) {
 })->add(new AddEventsRoleAuthMiddleware());
 
 // GET /event/types/{id} — edit event type
-$app->get('/types/{id}', function (Request $request, Response $response, array $args) {
+$app->get('/types/{id}', function (Request $request, Response $response, array $args) use ($formatEventTypeRecurrence) {
     $tyid = (int) $args['id'];
     $eventType = EventTypeQuery::create()->findOneById($tyid);
 
@@ -189,21 +189,7 @@ $app->get('/types/{id}', function (Request $request, Response $response, array $
         $startTimeDisplay = '9:00 AM';
     }
 
-    $recurType = $eventType->getDefRecurType();
-    switch ($recurType) {
-        case 'weekly':
-            $recurText = gettext('Weekly on') . ' ' . gettext($eventType->getDefRecurDOW() . 's');
-            break;
-        case 'monthly':
-            $recurText = gettext('Monthly on') . ' ' . date('jS', mktime(0, 0, 0, 1, (int) $eventType->getDefRecurDOM(), 2000));
-            break;
-        case 'yearly':
-            $doy = $eventType->getDefRecurDOY('Y-m-d');
-            $recurText = gettext('Yearly on') . ' ' . mb_substr((string) $doy, 5);
-            break;
-        default:
-            $recurText = gettext('None');
-    }
+    $recurText = $formatEventTypeRecurrence($eventType);
 
     $counts = EventCountNameQuery::create()->filterByTypeId($tyid)->orderById()->find();
     $countsArray = [];
@@ -243,14 +229,14 @@ $app->post('/types/{id}', function (Request $request, Response $response, array 
     $action = $body['Action'] ?? '';
 
     // Handle DELETE_<countId> action for removing a count
-    if (strpos($action, 'DELETE_') === 0) {
+    if (str_starts_with($action, 'DELETE_')) {
         $ctid = (int) mb_substr($action, 7);
         EventCountNameQuery::create()->filterById($ctid)->delete();
         return $response->withHeader('Location', SystemURLs::getRootPath() . '/event/types/' . $tyid)->withStatus(302);
     }
 
     // Handle RENAME_<countId> action for renaming an existing count category
-    if (strpos($action, 'RENAME_') === 0) {
+    if (str_starts_with($action, 'RENAME_')) {
         $ctid = (int) mb_substr($action, 7);
         $newName = trim(InputUtils::sanitizeText($body['countName_' . $ctid] ?? ''));
         if ($ctid > 0 && $newName !== '') {

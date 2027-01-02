@@ -1,5 +1,6 @@
 /// <reference types="cypress" />
 
+import { leaveDemoDatePending } from "../../support/demo-important-date-fixtures.js";
 import { pdfText } from "../../support/pdf-text.js";
 
 /**
@@ -14,11 +15,9 @@ import { pdfText } from "../../support/pdf-text.js";
 
 describe('02 - Demo Data Import', () => {
     const signInAsDemoMember = (emailKey) => {
-        cy.env([emailKey, 'demo.portal.code']).then((credentials) => {
+        cy.env([emailKey]).then((credentials) => {
             cy.visit('/portal/login');
-            cy.get('#portalDemoEmail').type(credentials[emailKey]);
-            cy.get('#portalDemoCode').type(credentials['demo.portal.code']);
-            cy.get('#portalDemoSignInForm').submit();
+            cy.get(`#portalDemoSignInForm button[value="${credentials[emailKey]}"]`).click();
             cy.location('pathname').should('match', /\/portal\/$/);
         });
     };
@@ -31,20 +30,25 @@ describe('02 - Demo Data Import', () => {
         return day.toISOString().slice(0, 10);
     };
 
-    // Default admin credentials after fresh install
-    const adminCredentials = {
-        username: 'admin',
-        password: 'changeme'
+    // The Owner created by the wizard in spec 01
+    const ownerCredentials = {
+        username: 'owner@testchurch.org',
+        password: 'OwnerP@ss1234!'
     };
 
-    // Helper function to login.
-    // Spec 01 resets the admin password back to 'changeme' before finishing,
-    // so we can always use the default credentials here.
+    // Helper function to login. The Owner's password is the one the wizard
+    // set in spec 01; it never changes during this suite.
     const loginAsAdmin = () => {
         cy.visit('/login');
-        cy.get('input[name=User]').type(adminCredentials.username);
-        cy.get('input[name=Password]').type(adminCredentials.password + '{enter}');
+        cy.get('input[name=User]').type(ownerCredentials.username);
+        cy.get('input[name=Password]').type(ownerCredentials.password + '{enter}');
         cy.expectStaffSignedIn({ timeout: 15000 });
+    };
+
+    // The import shortens the administrator's tables to five rows; search so the account is on the page.
+    const accountRow = (userName) => {
+        cy.get('#user-listing-table_wrapper .dt-search input').clear().type(userName);
+        return cy.get('#user-listing-table tbody tr').should('have.length', 1).and('contain.text', userName);
     };
 
     const assertLoadedPortrait = (selector, endpoint) => {
@@ -69,11 +73,11 @@ describe('02 - Demo Data Import', () => {
             // Should see the maintenance tasks
             cy.contains('Troubleshooting').should('be.visible');
 
-            // Only the admin exists yet, so the data setup bar is offered.
+            // Only the Owner exists yet, so the data setup bar is offered.
             cy.get('#setupDataBanner a[href$="/admin/setup"]').should('be.visible');
         });
 
-        it('should click Import Demo Data button and see confirmation', () => {
+        it('discloses the public Member Portal sign-ins before importing demo data', () => {
             cy.visit('/admin/setup');
 
             // Wait for page to fully load
@@ -87,6 +91,11 @@ describe('02 - Demo Data Import', () => {
             
             // Should see the confirmation content
             cy.contains('Import Demo Data').should('be.visible');
+            cy.get('#demoImportMemberSignIn').should('be.visible')
+                .and('contain.text', 'anyone who can open this site sign in to the Member Portal as two demo members')
+                .and('contain.text', 'Start Fresh removes both sign-ins and the sample data')
+                .and('contain.text', 'To keep the sample data and turn off all member sign-ins')
+                .and('contain.text', 'Admin → Member Portal → Sign-in and turn off Let members sign in with their email');
             
             // Should have confirm and cancel buttons
             cy.get('#demoImportCancelBtn').should('be.focused');
@@ -122,6 +131,12 @@ describe('02 - Demo Data Import', () => {
             cy.location('pathname', { timeout: 300000 }).should('match', /\/people\/dashboard$/);
             cy.visit('/admin/setup');
             cy.get('#keepExploring').should('be.visible');
+            cy.get('#tryMemberPortal').should('be.visible').click();
+            cy.location('pathname').should('match', /\/portal\/login$/);
+            cy.get('#portalDemoSignInForm button').should('have.length', 2);
+            cy.contains('#portalDemoSignInForm button', 'Sign in as Nancy Hernandez').should('be.visible');
+            cy.contains('#portalDemoSignInForm button', 'Sign in as Richard Scott').should('be.visible');
+            cy.visit('/admin/setup');
             cy.get('#retryDemoGiving').should('not.exist');
             cy.visit('/people/dashboard');
             cy.get('#notificationCenterMenu').click();
@@ -143,6 +158,62 @@ describe('02 - Demo Data Import', () => {
 
             cy.request('/people/family').its('body').then((html) => {
                 expect(Cypress.$(html).find('#families tbody tr').length).to.be.at.least(300);
+            });
+        });
+
+        it("records important dates under the installed common types", () => {
+            cy.request("/admin/api/important-date-types").its("body.types").then((types) => {
+                const byKey = Object.fromEntries(types.map((t) => [t.key, t]));
+                expect(Object.keys(byKey)).to.include.members(["baptism", "dedication", "confirmation", "first-communion", "spiritual-birthday", "ordination", "house-blessing"]);
+                expect(byKey.baptism.usage).to.be.greaterThan(0);
+                expect(byKey.dedication.usage).to.be.greaterThan(0);
+                expect(byKey["house-blessing"].usage).to.be.greaterThan(0);
+            });
+        });
+
+        it('assigns the starter properties to demo people and families', () => {
+            const listsSomeone = (kind, name, url) => {
+                cy.request(`/api/people/properties/${kind}`).then(({ body }) => {
+                    const { ProId } = body.find((property) => property.ProName === name);
+                    cy.request(`${url}?Property=${ProId}`).its('body').then((html) => {
+                        expect(Cypress.$(html).find('tbody tr').length).to.be.greaterThan(0);
+                    });
+                });
+            };
+            listsSomeone('person', 'Allergies', '/people/list');
+            listsSomeone('family', 'Single Parent', '/people/family');
+        });
+
+        it('gives a named demo record each starter property and its prompt answer', () => {
+            const starters = [
+                ['person', 'Safeguarding Training Completed', 'Nancy Hernandez', 'March 2025'],
+                ['person', 'Allergies', 'Donna Williams', 'Peanuts'],
+                ['person', 'Disabled', 'Dorothy Johnson', 'Uses a wheelchair'],
+                ['family', 'Single Parent', 'Williams', ''],
+                ['family', 'Hosts a Home Group', 'Adams', 'Tuesday evenings'],
+                ['family', 'Foster Family', 'Thompson', ''],
+                ['family', 'Needs Transportation', 'Johnson', 'Ride to the 10:30 service'],
+                ['family', 'Blended Family', 'Nelson', ''],
+            ];
+            expect(starters.map(([, property]) => property)).to.have.length(8);
+            const linkPattern = { person: /\/people\/view\/(\d+)/, family: /\/people\/family\/(\d+)/ };
+            const listUrl = { person: '/people/list', family: '/people/family' };
+
+            starters.forEach(([kind, property, name, answer]) => {
+                cy.request(`/api/people/properties/${kind}`).then(({ body }) => {
+                    const { ProId } = body.find((definition) => definition.ProName === property);
+                    cy.request(`${listUrl[kind]}?Property=${ProId}&familyActiveStatus=all`).its('body').then((html) => {
+                        const link = Cypress.$(html).find('tbody a').filter((_, a) =>
+                            linkPattern[kind].test(a.getAttribute('href')) && a.textContent.replace(/\s+/g, ' ').includes(name)
+                        ).first();
+                        expect(link.length, `${name} listed under ${property}`).to.eq(1);
+                        const id = link.attr('href').match(linkPattern[kind])[1];
+                        cy.visit(`/people/${kind === 'person' ? 'view' : 'family'}/${id}`);
+                        cy.contains('.list-group-item strong', property)
+                            .closest('.list-group-item')
+                            .should('contain.text', answer);
+                    });
+                });
             });
         });
 
@@ -804,14 +875,10 @@ describe('02 - Demo Data Import', () => {
             cy.location('pathname').should('match', /\/session\/begin$/);
         });
 
-        it('refuses a demo account when the code is wrong', () => {
-            cy.env(['demo.giving.email']).then((credentials) => {
-                cy.visit('/portal/login');
-                cy.get('#portalDemoEmail').type(credentials['demo.giving.email']);
-                cy.get('#portalDemoCode').type('000000');
-                cy.get('#portalDemoSignInForm').submit();
-                cy.get('#portalSignInFailed').should('be.visible');
-            });
+        it('refuses any other imported person through demo sign-in', () => {
+            cy.visit('/portal/login');
+            cy.get('#portalDemoSignInForm button').first().invoke('val', 'edward.lee@demo.churchcrm.io').click();
+            cy.get('#portalSignInFailed').should('be.visible');
         });
     });
 
@@ -835,12 +902,99 @@ describe('02 - Demo Data Import', () => {
         });
     });
 
+    describe('Demo User Accounts', () => {
+        beforeEach(() => {
+            loginAsAdmin();
+        });
+
+        it('lists a demo account for each kind of access and account state', () => {
+            cy.visit('/admin/system/users');
+            [
+                'stephanie.scott',
+                'matthew.johnson',
+                'cynthia.thompson',
+                'kevin.thomas',
+                'laura.lee',
+                'steven.thompson',
+                'margaret.rodriguez',
+                'donna.jackson',
+            ].forEach((userName) => accountRow(userName));
+
+            accountRow('stephanie.scott').find('[data-cy="user-roles"]').should('contain.text', 'Administrator');
+            cy.get('#user-listing-table').should('not.contain.text', 'Legacy');
+            accountRow('stephanie.scott').find('[data-cy="two-factor-required-badge"]').should('exist');
+            accountRow('donna.jackson').find('[data-cy="user-roles"]').should('contain.text', 'View only');
+            accountRow('donna.jackson').find('td:nth-child(6)').should('contain.text', '—');
+            accountRow('cynthia.thompson').find('td:nth-child(6)').should('contain.text', 'Must change password');
+            accountRow('kevin.thomas').find('td:nth-child(4)').should('contain.text', 'Never');
+            accountRow('laura.lee').find('td:nth-child(6)').should('contain.text', 'Locked');
+            accountRow('matthew.johnson').find('td:nth-child(4)').invoke('text').should('not.contain', 'Never');
+        });
+
+        it('gives one demo account two roles', () => {
+            cy.visit('/admin/system/users');
+            accountRow('steven.thompson').find('[data-bs-toggle="dropdown"]').click();
+            cy.get('#user-listing-table tbody tr a[href$="/edit"]').should('be.visible').click();
+            cy.get('#role-pastor').should('be.checked');
+            cy.get('#role-administrator').should('be.checked');
+        });
+    });
+
     describe('Re-run the Demo Import', () => {
         beforeEach(() => {
             loginAsAdmin();
         });
 
-        it('preserves existing families, people, giving, ministries and calendars when reloaded', () => {
+        it('preserves existing families, people, giving, ministries, calendars and dates when reloaded', () => {
+            let baptism;
+            let dedication;
+            let houseBlessing;
+            let familyDates;
+            let datePath;
+            let sample;
+            let csrf;
+            cy.sessionCsrfToken().then((token) => { csrf = token; });
+            const changeType = (type, body) => cy.request({
+                method: 'PATCH',
+                url: `/admin/api/important-date-types/${type.id}`,
+                headers: { 'X-CSRF-Token': csrf },
+                body,
+            });
+            const editSample = (body) => cy.request({
+                method: 'PUT',
+                url: datePath,
+                headers: { 'X-CSRF-Token': csrf },
+                body,
+            });
+            cy.request('/admin/api/important-date-types').its('body.types').then((types) => {
+                baptism = types.find((type) => type.key === 'baptism');
+                dedication = types.find((type) => type.key === 'dedication');
+                houseBlessing = types.find((type) => type.key === 'house-blessing');
+                changeType(baptism, { active: false, showOnCalendar: false });
+                changeType(dedication, { allowMultiple: true });
+            });
+            cy.request('/api/persons/search/rebecca.garcia@demo.churchcrm.io').its('body.0.objid').then((id) => {
+                const path = `/api/person/${id}/important-dates`;
+                cy.request(`/api/person/${id}`).its('body.FamId').then((familyId) => {
+                    familyDates = `/api/family/${familyId}/important-dates`;
+                    cy.request(familyDates).its('body.dates').then((dates) => {
+                        const pending = dates.find((date) => date.typeId === houseBlessing.id);
+                        expect(pending).to.include({ month: 1, day: 1, year: 2012 });
+                        cy.request({
+                            method: 'DELETE',
+                            url: `${familyDates}/${pending.id}`,
+                            headers: { 'X-CSRF-Token': csrf },
+                        });
+                        leaveDemoDatePending('F-00001:house-blessing');
+                    });
+                });
+                cy.request(path).its('body.dates').then((dates) => {
+                    sample = dates.find((date) => date.typeId === baptism.id);
+                    expect(sample).to.include({ month: 2, day: 29, year: 2004 });
+                    datePath = `${path}/${sample.id}`;
+                    editSample({ month: 3, day: 1, year: 2004, note: 'Corrected from church register' });
+                });
+            });
             cy.request('/api/deposits/dashboard?all=1').then(({ body }) => {
                 const deposit = body.at(-1);
                 cy.request('POST', `/api/deposits/${deposit.Id}`, {
@@ -850,6 +1004,7 @@ describe('02 - Demo Data Import', () => {
                     depositClosed: deposit.Closed,
                 }).its('body.Comment').should('eq', 'Sunday offering (count verified)');
             });
+            cy.request('POST', '/admin/api/system/config/bMemberSignIn', { value: '0' });
             cy.request({
                 method: 'POST',
                 url: '/admin/api/demo/load',
@@ -865,7 +1020,33 @@ describe('02 - Demo Data Import', () => {
                 expect(imported.pledges).to.eq(0);
                 expect(imported.deposits).to.eq(0);
                 expect(imported.payments).to.eq(0);
+                expect(imported.users, 'new demo user accounts').to.eq(0);
+                expect(imported.important_dates, 'only the pending demo date').to.eq(1);
             });
+            cy.request('/admin/api/system/config/bMemberSignIn').its('body.value').should('eq', '0');
+            cy.request('/portal/login').its('body').should('not.contain', 'portalDemoSignInForm');
+            cy.request('/admin/api/important-date-types').its('body.types').then((types) => {
+                expect(types.find((type) => type.id === baptism.id)).to.include({
+                    active: false, showOnCalendar: false, usage: baptism.usage,
+                });
+                expect(types.find((type) => type.id === dedication.id)).to.include({ allowMultiple: true, usage: dedication.usage });
+                changeType(baptism, { active: baptism.active, showOnCalendar: baptism.showOnCalendar });
+                changeType(dedication, { allowMultiple: dedication.allowMultiple });
+            });
+            cy.then(() => {
+                cy.request(familyDates).its('body.dates').then((dates) => {
+                    expect(dates.find((date) => date.typeId === houseBlessing.id)).to.include({ month: 1, day: 1, year: 2012 });
+                });
+                const ownerPath = datePath.slice(0, datePath.lastIndexOf('/'));
+                cy.request(ownerPath).its('body.dates').then((dates) => {
+                    expect(dates.find((date) => date.id === sample.id && date.typeId === baptism.id)).to.include({
+                        month: 3, day: 1, year: 2004, note: 'Corrected from church register',
+                    });
+                });
+                editSample({ month: sample.month, day: sample.day, year: sample.year, note: sample.note });
+            });
+            cy.visit('/admin/system/users');
+            accountRow('laura.lee').find('td:nth-child(6)').should('contain.text', 'Locked');
 
             cy.request('/api/ministries/ministries').then(({ body }) => {
                 const names = body.ministries.map((m) => m.name);
@@ -879,6 +1060,14 @@ describe('02 - Demo Data Import', () => {
                 expect(body.fundraisers.filter((fundraiser) => fundraiser.title === 'Christmas Bazaar'))
                     .to.have.length(1);
             });
+
+            // Member sign-in can only be turned on while email works.
+            const setConfig = (name, value) => cy.request('POST', `/admin/api/system/config/${name}`, { value });
+            setConfig('sSMTPHost', 'localhost');
+            setConfig('bEnabledEmail', '1');
+            setConfig('bMemberSignIn', '1');
+            setConfig('bEnabledEmail', '0');
+            setConfig('sSMTPHost', '');
 
             cy.clearCookies();
             signInAsDemoMember('demo.volunteer.email');

@@ -184,6 +184,8 @@ Run: `npx cypress run --config-file cypress/configs/docker.config.ts --spec "<pa
 
 Write the annotation path the way the Slim app registers it (`/events` under `src/api/routes/`, `/api/user/{userId}/` under `src/admin/routes/api/`). The generator rewrites it to the site path and the spec server is the install root, `{scheme}://{host}{basePath}`. `docs.churchcrm.io` serves the spec from the tag in `crm-release.json`.
 
+Swagger-php drops an operation whose DocBlock does not parse and still exits 0, so a broken annotation shows only as a `[Syntax Error]` warning. After regenerating, the run must print zero `Syntax Error` lines and the operation count must match the routes. Check these annotation rules: every `description="..."` string closes on its line, annotation arguments are comma-separated with no trailing comma before `)`. Regenerate with the argument order in `scripts/release/release-preflight.js` (`OPENAPI`): the info file comes before the scanned directories, and the money-in-out file is listed with the scan roots.
+
 Named functions take the DocBlock immediately above the `function`:
 
 ```php
@@ -239,7 +241,7 @@ composer run openapi:private  # docs/openapi/generated/private-api.yaml
 
 Each command prints `OpenAPI spec written to: <path> (...)` on stderr. When the whole spec scrolls past on stdout, no file was written; check the arguments. `docs/openapi/generate.php` accepts `--output=FILE`, `--output FILE` or `-o FILE`, `--format`, and `--exclude` anywhere, and a missing info file, scan path or exclude path is a hard error.
 
-The master workflow commits `docs/openapi/generated/*.yaml`; a feature branch does not. The docs site (`docs.churchcrm.io`) reads those files from the tag named in `crm-release.json`. A published CRM release dispatches `crm-released`, and the docs workflow moves the pin after the release exists and merges the pin PR once CI and CodeRabbit pass.
+The `Docs: OpenAPI specs` workflow (`docs.yml`) is dispatched by hand in release Phase 1 (1.7) and opens one bot PR (`docs/openapi-specs`) with `docs/openapi/generated/*.yaml`; master takes no direct pushes and no push regenerates the files. A pull request only generates and validates. The docs site (`docs.churchcrm.io`) reads those files from the tag named in `crm-release.json`. A published CRM release dispatches `crm-released`, and the docs workflow moves the pin after the release exists and merges the pin PR once CI and CodeRabbit pass.
 
 ## Nominatim geocoding
 

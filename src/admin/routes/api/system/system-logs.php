@@ -43,7 +43,7 @@ $app->group('/api/system/logs', function (RouteCollectorProxy $group): void {
         // Reset app logger level to apply new level immediately
         try {
             LoggerUtils::resetAppLoggerLevel();
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             // Logger might not be initialized yet, which is fine
         }
 
@@ -71,7 +71,7 @@ $app->group('/api/system/logs', function (RouteCollectorProxy $group): void {
         $filename = $args['filename'] ?? '';
 
         // Security: Check for path traversal first
-        if (strpos($filename, '..') !== false) {
+        if (str_contains($filename, '..')) {
             $response->getBody()->write('Invalid file path');
             return $response->withStatus(400);
         }
@@ -125,7 +125,7 @@ $app->group('/api/system/logs', function (RouteCollectorProxy $group): void {
         $filename = $args['filename'] ?? '';
 
         // Security: Check for path traversal
-        if (strpos($filename, '..') !== false) {
+        if (str_contains($filename, '..')) {
             return $response->withStatus(400);
         }
 
@@ -169,7 +169,7 @@ $app->group('/api/system/logs', function (RouteCollectorProxy $group): void {
         $filename = $args['filename'] ?? '';
 
         // Security: Check for path traversal first
-        if (strpos($filename, '..') !== false) {
+        if (str_contains($filename, '..')) {
             $response->getBody()->write('Invalid file path');
             return $response->withStatus(400);
         }
@@ -204,9 +204,8 @@ $app->group('/api/system/logs', function (RouteCollectorProxy $group): void {
         if (unlink($resolvedPath)) {
             $response->getBody()->write(json_encode(['success' => true]));
             return $response->withHeader('Content-Type', 'application/json');
-        } else {
-            $response->getBody()->write('Error deleting file');
-            return $response->withStatus(500);
         }
+        $response->getBody()->write('Error deleting file');
+        return $response->withStatus(500);
     });
 });

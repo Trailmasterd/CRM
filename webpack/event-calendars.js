@@ -2,14 +2,14 @@
 // temporal-polyfill must come first: it sets globalThis.Temporal, which FC reads at module load.
 import "temporal-polyfill/global";
 import { Calendar } from "fullcalendar/all";
-import formaTheme from "fullcalendar/themes/forma";
 import "fullcalendar/skeleton.css";
-import "fullcalendar/themes/forma/theme.css";
-import "fullcalendar/themes/forma/palettes/blue.css";
 import { alertAction, confirmAction } from "./common/confirm-action";
 import { copyText } from "./common/copy-to-clipboard";
+import { firstDayOptions } from "./common/fc-first-day";
 import { applyFcLocale } from "./common/fc-locale";
 import { calendarPrintSettings, strictMonthOptions } from "./common/fc-strict-month";
+import { calendarView, resolveFcTheme } from "./common/fc-theme";
+import { appLocale } from "./utils/app-locale";
 import { escapeHtml } from "./utils/escape-html";
 
 // Source toggle handlers live outside initializeCalendar, so keep their print-state callbacks here.
@@ -49,7 +49,7 @@ window.moveEventModal = {
     "</div></div>" +
     "</div>",
   applyMove: () => {
-    const evt = window.moveEventModal.event;
+    const { event: evt, revertFunc } = window.moveEventModal;
     // Storage convention: wall-clock-in-sTimeZone (matches all existing
     // events). FullCalendar's `startStr`/`endStr` already carry the time
     // in the calendar's configured tz (sTimeZone). Strip any trailing Z
@@ -62,28 +62,27 @@ window.moveEventModal = {
       path: `events/${evt.id}/time`,
       data: JSON.stringify({
         startTime: evt.allDay ? evt.startStr : stripTz(evt.startStr),
-        endTime: evt.end ? stripTz(evt.endStr) : null,
+        endTime: evt.endStr ? stripTz(evt.endStr) : evt.allDay ? evt.startStr : null,
       }),
-    });
+    }).fail(revertFunc);
   },
   // Format a FullCalendar event Date for display in the church's wall-clock.
-  // FullCalendar uses "marker" Dates: a JS Date whose UTC components encode
-  // the wall-clock time in the calendar's configured timezone (so a 10 PM
-  // Detroit event has start.getUTCHours() === 22, regardless of browser tz).
-  // Read those UTC components verbatim with `timeZone: "UTC"` so the modal
-  // mirrors the time the calendar grid displays. Using `timeZone: sTimeZone`
-  // would re-apply the offset and shift the display by the church's UTC
-  // offset (e.g. 10 PM → 6 PM on EDT calendars).
-  formatChurchDate: (date) => {
-    if (!(date instanceof Date)) return "";
-    return new Intl.DateTimeFormat(undefined, {
-      timeZone: "UTC",
+  // With a named time zone, FullCalendar returns Dates that are real instants,
+  // so format them in the church's zone to match the calendar grid. An empty
+  // sTimeZone falls back to the browser's zone, as the calendar itself does.
+  // The church's sDateTimeFormat decides between a 12 and 24 hour clock
+  // (it arrives in moment syntax, where "H" is the 24 hour token).
+  formatChurchDate: (date, dateString, allDay) => {
+    if (allDay && dateString) return new Date(dateString).toLocaleDateString(appLocale(), { timeZone: "UTC" });
+    if (!(date instanceof Date)) return dateString;
+    return new Intl.DateTimeFormat(appLocale(), {
+      timeZone: window.CRM.calendarJSArgs.sTimeZone || undefined,
       year: "numeric",
       month: "numeric",
       day: "numeric",
       hour: "numeric",
       minute: "2-digit",
-      hour12: true,
+      hourCycle: window.CRM.systemConfigs?.sDateTimeFormat?.includes("H") ? "h23" : "h12",
     }).format(date);
   },
   handleEventDrop: (info) => {
@@ -97,8 +96,8 @@ window.moveEventModal = {
       return;
     }
     const fmt = window.moveEventModal.formatChurchDate;
-    const originalStart = info.oldEvent.start ? fmt(info.oldEvent.start) : info.oldEvent.startStr;
-    const newStart = event.start ? fmt(event.start) : event.startStr;
+    const originalStart = fmt(info.oldEvent.start, info.oldEvent.startStr, info.oldEvent.allDay);
+    const newStart = fmt(event.start, event.startStr, event.allDay);
     window.moveEventModal.revertFunc = revertFunc;
     window.moveEventModal.event = event;
     confirmAction(
@@ -116,8 +115,8 @@ window.moveEventModal = {
       return;
     }
     const fmt = window.moveEventModal.formatChurchDate;
-    const originalEnd = info.oldEvent.end ? fmt(info.oldEvent.end) : info.oldEvent.endStr || info.oldEvent.startStr;
-    const newEnd = event.end ? fmt(event.end) : event.endStr || event.startStr;
+    const originalEnd = fmt(info.oldEvent.end, info.oldEvent.endStr || info.oldEvent.startStr, info.oldEvent.allDay);
+    const newEnd = fmt(event.end, event.endStr || event.startStr, event.allDay);
     window.moveEventModal.revertFunc = revertFunc;
     window.moveEventModal.event = event;
     confirmAction(
@@ -626,9 +625,14 @@ function initializeCalendar() {
   const desktopHeaderToolbar = {
     start: "prev,next today",
     center: "title",
-    end: "dayGridMonth,timeGridWeek,timeGridDay,listMonth",
+    end: "dayGridMonth,timeGridWeek,timeGridDay,listMonth,printCalendar",
   };
-  const mobileFooterToolbar = { end: "dayGridMonth,timeGridWeek,timeGridDay,listMonth" };
+  const mobileFooterToolbar = { end: "dayGridMonth,timeGridWeek,timeGridDay,listMonth,printCalendar" };
+  const calendarSettings = window.CRM.calendarJSArgs;
+  const userSettings = calendarSettings.userCalendarSettings || {};
+  const isMobile = window.innerWidth < 768;
+  const initialView = userSettings.view || calendarView(calendarSettings);
+  const activeTheme = resolveFcTheme(calendarSettings.theme);
 
   // FullCalendar's "today" highlight is computed from `now`. Default `now` is
   // the actual current moment, but FC reads its date components in a way that
@@ -657,20 +661,68 @@ function initializeCalendar() {
   const grid = document.getElementById("calendar");
   const printSettings = calendarPrintSettings(grid, window.CRM.calendarJSArgs, true);
   calendarPrintSourceState = printSettings;
+  // Set by the Print button when it changes the view: printing waits until the
+  // target range's feeds finish loading instead of racing them on a timer.
+  let printAfterLoad = null;
+  const finishPrint = () => {
+    const restore = printAfterLoad;
+    if (!restore) return;
+    printAfterLoad = null;
+    if (printSettings.hasFailedSources()) {
+      restore();
+      window.CRM.notify(i18next.t("Some events could not be loaded. Reload the page before printing."), {
+        type: "danger",
+      });
+      return;
+    }
+    window.print();
+  };
   window.CRM.fullcalendar = new Calendar(grid, {
     ...printSettings.callbacks,
-    plugins: [formaTheme],
+    plugins: [activeTheme],
     ...strictMonthOptions(window.CRM.calendarJSArgs.strictMonth),
+    ...firstDayOptions(window.CRM.calendarJSArgs.firstDay),
     locale: window.CRM.lang || "en",
     timeZone: window.CRM.calendarJSArgs.sTimeZone || "local",
     now: churchNow,
-    initialView: window.innerWidth < 768 ? "listMonth" : "dayGridMonth",
+    initialView,
+    buttons: {
+      printCalendar: {
+        text: i18next.t("Print"),
+        click: () => {
+          if (printAfterLoad) return;
+          const printView = userSettings.printView || calendarSettings.printView;
+          const printStyle = userSettings.printStyle || calendarSettings.printStyle;
+          const calendar = window.CRM.fullcalendar;
+          const originalView = calendar.view.type;
+          const targetView = printView === "current" ? originalView : printView;
+          const restore = () => {
+            document.body.classList.remove("crm-calendar-printing", "crm-calendar-print-compact");
+            window.removeEventListener("afterprint", restore);
+            if (calendar.view.type !== originalView) calendar.changeView(originalView);
+          };
+          document.body.classList.add("crm-calendar-printing");
+          if (printStyle === "compact") document.body.classList.add("crm-calendar-print-compact");
+          window.addEventListener("afterprint", restore, { once: true });
+          if (targetView !== originalView) calendar.changeView(targetView);
+          printAfterLoad = restore;
+          // When no fetch is in flight the current range is already loaded;
+          // print promptly. Otherwise the loading callback prints once the
+          // target range's feeds have all finished.
+          window.setTimeout(() => {
+            if (printAfterLoad && !window.CRM.isCalendarLoading) {
+              finishPrint();
+            }
+          }, 150);
+        },
+      },
+    },
     buttonClass: (button) => {
       if (button.isIconOnly) return "btn btn-sm btn-icon btn-ghost-secondary";
       if (button.buttonGroup) return `btn btn-sm ${button.isSelected ? "btn-primary" : "btn-ghost-secondary"}`;
       return "btn btn-sm btn-outline-secondary";
     },
-    headerToolbar: window.innerWidth < 768 ? mobileHeaderToolbar : desktopHeaderToolbar,
+    headerToolbar: isMobile ? mobileHeaderToolbar : desktopHeaderToolbar,
     footerToolbar: window.innerWidth < 768 ? mobileFooterToolbar : false,
     contentHeight: "auto",
     footerToolbarClass: "crm-fc-footer-toolbar",
@@ -681,6 +733,7 @@ function initializeCalendar() {
     eventResize: window.moveEventModal.handleEventResize,
     selectMirror: true,
     select: window.showNewEventForm,
+    eventClass: () => "crm-calendar-print-event",
     eventClick: (info) => {
       const eventData = info.event;
       const jsEvent = info.jsEvent;
@@ -722,6 +775,9 @@ function initializeCalendar() {
     loading: (isLoading) => {
       window.CRM.isCalendarLoading = isLoading;
       printSettings.callbacks.loading(isLoading);
+      if (!isLoading && printAfterLoad) {
+        finishPrint();
+      }
     },
   });
   printSettings.attach(window.CRM.fullcalendar);
@@ -771,14 +827,6 @@ function GetCalendarURL(calendarType, calendarID) {
  */
 function GetCalendarSourceId(calendarType, calendarID) {
   return `${calendarType}-${calendarID}`;
-}
-
-function calendarFeedRange(response) {
-  if (!response?.url) return undefined;
-  const url = new URL(response.url, window.location.href);
-  const start = Date.parse(url.searchParams.get("start") || "");
-  const end = Date.parse(url.searchParams.get("end") || "");
-  return Number.isFinite(start) && Number.isFinite(end) ? { start, end } : undefined;
 }
 
 /**
@@ -1005,6 +1053,27 @@ function clearAllEventSources() {
   }
 }
 
+/** Fetch one calendar feed, telling print readiness how this particular request ended. */
+async function fetchCalendarFeed(sourceId, feedUrl, { start, end, startStr, endStr, timeZone }) {
+  const tracked = calendarPrintSourceState?.sourceFetchStarted(sourceId, {
+    start: start.getTime(),
+    end: end.getTime(),
+  });
+  try {
+    const params = new URLSearchParams({ start: startStr, end: endStr });
+    if (timeZone !== "local") params.set("timeZone", timeZone);
+    // Chrome queues identical URLs behind each other; a refetch must not wait for a hung request.
+    const response = await fetch(`${feedUrl}?${params}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`Calendar feed ${sourceId} failed with status ${response.status}`);
+    const events = await response.json();
+    tracked?.loaded();
+    return events;
+  } catch (error) {
+    tracked?.failed();
+    throw error;
+  }
+}
+
 /**
  * Add an event source with a deterministic ID (prevents duplicates).
  */
@@ -1012,12 +1081,10 @@ function addCalendarEventSource(calendarType, calendarID) {
   const sourceId = GetCalendarSourceId(calendarType, calendarID);
   const existing = window.CRM.fullcalendar.getEventSourceById(sourceId);
   if (!existing) {
+    const feedUrl = GetCalendarURL(calendarType, calendarID);
     window.CRM.fullcalendar.addEventSource({
       id: sourceId,
-      url: GetCalendarURL(calendarType, calendarID),
-      // A narrower success cannot clear a failure for the wider print range.
-      success: (_events, response) => calendarPrintSourceState?.sourceLoaded(sourceId, calendarFeedRange(response)),
-      failure: (error) => calendarPrintSourceState?.sourceFailed(sourceId, calendarFeedRange(error?.response)),
+      events: (range) => fetchCalendarFeed(sourceId, feedUrl, range),
     });
   }
 }

@@ -10,10 +10,13 @@ use ChurchCRM\model\ChurchCRM\EmailLogQuery;
 use ChurchCRM\model\ChurchCRM\EventAttendQuery;
 use ChurchCRM\model\ChurchCRM\EventQuery;
 use ChurchCRM\model\ChurchCRM\FamilyEmailMoveQuery;
+use ChurchCRM\model\ChurchCRM\FamilyImportantDateQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\FinanceAuditQuery;
+use ChurchCRM\model\ChurchCRM\ExpenseQuery;
 use ChurchCRM\model\ChurchCRM\FundRaiserQuery;
 use ChurchCRM\model\ChurchCRM\GroupQuery;
+use ChurchCRM\model\ChurchCRM\LifecycleRecordQuery;
 use ChurchCRM\model\ChurchCRM\ListOptionQuery;
 use ChurchCRM\model\ChurchCRM\LoginAsPersonSessionQuery;
 use ChurchCRM\model\ChurchCRM\Map\PersonTableMap;
@@ -25,7 +28,9 @@ use ChurchCRM\model\ChurchCRM\Person;
 use ChurchCRM\model\ChurchCRM\Person2group2roleP2g2rQuery;
 use ChurchCRM\model\ChurchCRM\PersonDeviceQuery;
 use ChurchCRM\model\ChurchCRM\PersonEmailChangeQuery;
+use ChurchCRM\model\ChurchCRM\PersonImportantDateQuery;
 use ChurchCRM\model\ChurchCRM\PersonPasskeyQuery;
+use ChurchCRM\model\ChurchCRM\UserPasskeyQuery;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\PersonSigninQuery;
 use ChurchCRM\model\ChurchCRM\PersonSigninRequestQuery;
@@ -33,6 +38,7 @@ use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\model\ChurchCRM\PortalGrantQuery;
 use ChurchCRM\model\ChurchCRM\PortalSigninAuditQuery;
 use ChurchCRM\model\ChurchCRM\RecordPropertyQuery;
+use ChurchCRM\model\ChurchCRM\ReportPresetQuery;
 use ChurchCRM\model\ChurchCRM\TokenQuery;
 use ChurchCRM\model\ChurchCRM\Token;
 use ChurchCRM\model\ChurchCRM\User;
@@ -70,12 +76,12 @@ use Propel\Runtime\Propel;
  */
 final class PersonMergeService
 {
-    public const NOTE_TYPE = 'merge';
-    public const TAKE_DUPLICATE = 'duplicate';
-    public const FAMILY_ROLE_PICK = 'familyRole';
+    public const string NOTE_TYPE = 'merge';
+    public const string TAKE_DUPLICATE = 'duplicate';
+    public const string FAMILY_ROLE_PICK = 'familyRole';
 
     /** Geocoding follows the address it was computed from. */
-    private const ADDRESS_GEOCODE_COLUMNS = ['Latitude', 'Longitude', 'GeocodeTriedAt'];
+    private const array ADDRESS_GEOCODE_COLUMNS = ['Latitude', 'Longitude', 'GeocodeTriedAt'];
 
     /**
      * What the merge would do, for the confirmation screen.
@@ -145,6 +151,7 @@ final class PersonMergeService
         $stored = [
             'custom' => [$customFields->getPersonValues((int) $winner->getId()), $customFields->getPersonValues((int) $duplicate->getId())],
             'groupprop' => [],
+            'personGiving' => $this->personGivingFingerprint((int) $duplicate->getId(), $con),
         ];
         foreach ($this->duplicateGroupsWithProperties((int) $duplicate->getId(), $con) as $groupId => $groupName) {
             $stored['groupprop'][$groupId] = $customFields->getGroupPropertyValues($groupId, [(int) $winner->getId(), (int) $duplicate->getId()]);
@@ -228,6 +235,12 @@ final class PersonMergeService
                 PersonDeletionService::lockFamily($familyId, $con);
             }
             PersonDeletionService::lockPeople([$winnerId, $duplicateId, $actorId], $con);
+            // Lock sign-in rows before preview reads them. On MariaDB with snapshot
+            // isolation, a later lock of a row this transaction already read fails
+            // if Disable sign-in committed in between.
+            foreach ([$winnerId, $duplicateId] as $personId) {
+                PersonSigninQuery::create()->filterByPersonId($personId)->lockForUpdate()->findOne($con);
+            }
             $winner = PersonQuery::create()->findPk($winnerId, $con);
             $duplicate = PersonQuery::create()->findPk($duplicateId, $con);
             if ($winner === null || $duplicate === null) {
@@ -269,6 +282,7 @@ final class PersonMergeService
             $this->moveGroups($winnerId, $duplicateId, $taken, $con);
             $this->moveProperties($winnerId, $duplicateId, $taken, $con);
             $this->moveHistory($winnerId, $duplicateId, $con);
+            (new GivingAttributionService($actorId))->movePersonDonations($duplicateId, $winnerId, $con);
             $this->moveVolunteering($winnerId, $duplicateId, $con);
             $this->moveAccount($winnerId, $duplicateId, $winnerUser, $duplicateUser, $con);
             $this->movePortal($winnerId, $duplicateId, $winnerUser !== null && $duplicateUser !== null, $con);
@@ -307,7 +321,7 @@ final class PersonMergeService
      */
     private function familyIds(array $personIds, ConnectionInterface $con): array
     {
-        $ids = array_map('intval', PersonQuery::create()->filterById($personIds, Criteria::IN)->select(['FamId'])->find($con)->toArray());
+        $ids = array_map(intval(...), PersonQuery::create()->filterById($personIds, Criteria::IN)->select(['FamId'])->find($con)->toArray());
         $ids = array_values(array_unique(array_filter($ids)));
         sort($ids);
 
@@ -390,7 +404,7 @@ final class PersonMergeService
         return match ($key) {
             'Gender' => $person->getGenderName(),
             'BirthDate' => $this->displayBirthDate($person),
-            'Address' => implode(', ', array_filter(array_map('trim', [
+            'Address' => implode(', ', array_filter(array_map(trim(...), [
                 (string) $person->getAddress1(), (string) $person->getAddress2(), (string) $person->getCity(),
                 (string) $person->getState(), (string) $person->getZip(), (string) $person->getCountry(),
             ]), fn (string $part): bool => $part !== '')),
@@ -458,6 +472,18 @@ final class PersonMergeService
         if ((int) $duplicate->getId() === $actorId) {
             $blockers[] = gettext('You are signed in as the duplicate record. Merge it while signed in as another administrator, or keep your own record instead.');
         }
+        // A merge can change the email that receives the Owner's password reset link.
+        $actor = UserQuery::create()->findPk($actorId, $con);
+        $ownerReason = OwnerService::protectedReason($winnerUser, $actor) ?? OwnerService::protectedReason($duplicateUser, $actor);
+        if ($ownerReason !== null) {
+            $blockers[] = $ownerReason;
+        }
+        // Authorship moves with the merge, so the kept login would read private notes the duplicate wrote.
+        if ($winnerUser !== null && !$actor?->canReadPrivateNotes()
+            && NoteQuery::create()->filterByEnteredBy((int) $duplicate->getId())->filterByPrivate(0, Criteria::NOT_EQUAL)->exists($con)
+        ) {
+            $blockers[] = gettext("The duplicate wrote private notes, and the kept record's login would be able to read them. Ask the Owner to merge these records.");
+        }
         if ($winnerUser !== null && $duplicateUser !== null) {
             if ($duplicateUser->getIsOwner() && !$winnerUser->getIsOwner()) {
                 $blockers[] = gettext("The duplicate's login is the owner of this install, and the kept record's login is not. Keep the owner's record instead.");
@@ -481,6 +507,9 @@ final class PersonMergeService
             && (new UserService())->isLastSignInCapableAdmin((int) $winner->getId())) {
             $blockers[] = gettext("The duplicate is marked deceased, and that date would fill in on the kept record, whose login is the only administrator who can sign in.");
         }
+        if ($winnerUser?->getIsOwner() && empty($winner->getDateDeceased()) && !empty($duplicate->getDateDeceased())) {
+            $blockers[] = gettext("The duplicate is marked deceased, and that date would fill in on the kept record, whose login is the Owner's. Clear the date on the duplicate first.");
+        }
 
         $familyId = (int) $duplicate->getFamId();
         if ($familyId > 0 && $familyId !== (int) $winner->getFamId()
@@ -488,6 +517,10 @@ final class PersonMergeService
             && PledgeQuery::create()->filterByFamId($familyId)->exists($con)
         ) {
             $blockers[] = gettext("The duplicate is the only member of a family with pledges or payments. Merge the two families first, so that giving is not left on a family with no members.");
+        }
+
+        if ((new ImportantDateService())->mergeHasConflictingDates($winner, $duplicate, $con)) {
+            $blockers[] = gettext('Both records have an important date of the same single-date type. Resolve the dates before merging.');
         }
 
         return $blockers;
@@ -519,7 +552,7 @@ final class PersonMergeService
      */
     private function familiesLeftWithoutHead(Person $winner, Person $duplicate, bool $takeDuplicateRole, ?ConnectionInterface $con): array
     {
-        $headRoles = array_map('intval', array_filter(explode(',', (string) SystemConfig::getValue('sDirRoleHead')), 'is_numeric'));
+        $headRoles = array_map(intval(...), array_filter(explode(',', (string) SystemConfig::getValue('sDirRoleHead')), is_numeric(...)));
         $winnerRole = $takeDuplicateRole && $this->hasFamilyRolePick($winner, $duplicate) ? (int) $duplicate->getFmrId() : (int) $winner->getFmrId();
         $names = [];
         foreach (array_unique(array_filter([(int) $winner->getFamId(), (int) $duplicate->getFamId()])) as $familyId) {
@@ -581,6 +614,7 @@ final class PersonMergeService
 
         $kinds = [
             gettext('Notes') => $count(NoteQuery::create()->filterByPerId($id)),
+            gettext('Important Dates') => $count(PersonImportantDateQuery::create()->filterByPersonId($id)),
             gettext('Attendance and check-ins') => $count(EventAttendQuery::create()->filterByPersonId($id)),
             gettext('Group Memberships') => $count(Person2group2roleP2g2rQuery::create()->filterByPersonId($id)),
             gettext('Volunteer assignments') => $count(VolunteerAssignmentQuery::create()->filterByPersonId($id)),
@@ -595,6 +629,8 @@ final class PersonMergeService
                 + $count(PaddleNumQuery::create()->filterByPnPerId($id)),
             gettext('Event contacts') => $count(EventQuery::create()->filterByPrimaryContactPersonId($id)->_or()->filterBySecondaryContactPersonId($id)),
             gettext('Email History') => $count(EmailLogQuery::create()->filterByPerId($id)),
+            gettext('Church register entries') => $count(LifecycleRecordQuery::create()->filterByPersonId($id)->_or()->filterByPartnerPersonId($id)->_or()->filterByOfficiantPersonId($id)),
+            self::personGivingLabel() => $count(PledgeQuery::create()->filterByPerId($id)),
             self::financeChangesLabel() => $count(FinanceAuditQuery::create()->filterByActorPerId($id)),
             self::receiptActionsLabel() => CanadianDonationReceiptService::actorCount($id, $con),
             gettext('Properties') => $count(RecordPropertyQuery::create()->filterByRecordId($id)->usePropertyQuery()->filterByProClass('p')->endUse()),
@@ -629,7 +665,7 @@ final class PersonMergeService
             if ($winnerProperty === null || $duplicateValue === '' || $duplicateValue === trim((string) $winnerProperty->getPropertyValue())) {
                 continue;
             }
-            $conflicts[$propertyId] = [(string) gettext($duplicateProperty->getProperty($con)->getProName()), (string) $winnerProperty->getPropertyValue(), $duplicateValue];
+            $conflicts[$propertyId] = [gettext($duplicateProperty->getProperty($con)->getProName()), (string) $winnerProperty->getPropertyValue(), $duplicateValue];
         }
 
         return $conflicts;
@@ -779,6 +815,7 @@ final class PersonMergeService
     private function moveHistory(int $winnerId, int $duplicateId, ConnectionInterface $con): void
     {
         NoteQuery::create()->filterByPerId($duplicateId)->update(['PerId' => $winnerId], $con);
+        PersonImportantDateQuery::create()->filterByPersonId($duplicateId)->update(['PersonId' => $winnerId], $con);
         FamilyEmailMoveQuery::create()->filterByPersonId($duplicateId)->update(['PersonId' => $winnerId], $con);
 
         // One attendance row per event and person: the earliest check-in and the latest check-out survive.
@@ -807,6 +844,11 @@ final class PersonMergeService
         DonatedItemQuery::create()->filterByBuyerId($duplicateId)->update(['BuyerId' => $winnerId], $con);
         MultibuyQuery::create()->filterByMbPerId($duplicateId)->update(['MbPerId' => $winnerId], $con);
         PaddleNumQuery::create()->filterByPnPerId($duplicateId)->update(['PnPerId' => $winnerId], $con);
+
+        LifecycleRecordQuery::create()->filterByPersonId($duplicateId)->update(['PersonId' => $winnerId], $con);
+        LifecycleRecordQuery::create()->filterByPartnerPersonId($duplicateId)->update(['PartnerPersonId' => $winnerId], $con);
+        LifecycleRecordQuery::create()->filterByOfficiantPersonId($duplicateId)->update(['OfficiantPersonId' => $winnerId], $con);
+        LifecycleRecordQuery::create()->filterByPersonId($winnerId)->filterByPartnerPersonId($winnerId)->update(['PartnerPersonId' => null], $con);
     }
 
     private function moveVolunteering(int $winnerId, int $duplicateId, ConnectionInterface $con): void
@@ -873,14 +915,25 @@ final class PersonMergeService
         }
 
         if ($winnerUser === null) {
-            // user_settings and user_role_uro hold foreign keys on the login's id, so they are
-            // set aside while the login row is re-keyed and written back under the winner's id.
-            $settings = UserSettingQuery::create()->filterByUserId($duplicateId)->find($con);
-            $roles = UserRoleQuery::create()->filterByUserId($duplicateId)->find($con);
+            // Rows keyed by the login's id hold foreign keys without ON UPDATE, so they are set
+            // aside while the login row is re-keyed and written back under the winner's id. The
+            // reads lock the rows so a concurrent User Editor commit is not overwritten.
+            UserQuery::create()->filterByPersonId($duplicateId)->lockForUpdate()->findOne($con);
+            $settings = UserSettingQuery::create()->filterByUserId($duplicateId)->lockForUpdate()->find($con);
+            $roles = UserRoleQuery::create()->filterByUserId($duplicateId)->lockForUpdate()->find($con);
+            $configs = UserConfigQuery::create()->filterByPeronId($duplicateId)->lockForUpdate()->find($con);
+            $presets = ReportPresetQuery::create()->filterByUserId($duplicateId)->lockForUpdate()->find($con);
+            $passkeys = UserPasskeyQuery::create()->filterByUserId($duplicateId)->orderById()->lockForUpdate()->find($con);
             $settingCopies = array_map(fn ($setting) => $setting->copy(), iterator_to_array($settings));
             $roleCopies = array_map(fn ($role) => $role->copy(), iterator_to_array($roles));
+            $configCopies = array_map(fn ($config) => $config->copy(), iterator_to_array($configs));
+            $presetCopies = array_map(fn ($preset) => $preset->copy(), iterator_to_array($presets));
+            $passkeyCopies = array_map(fn ($passkey) => $passkey->copy(), iterator_to_array($passkeys));
             UserSettingQuery::create()->filterByUserId($duplicateId)->delete($con);
             UserRoleQuery::create()->filterByUserId($duplicateId)->delete($con);
+            UserConfigQuery::create()->filterByPeronId($duplicateId)->delete($con);
+            ReportPresetQuery::create()->filterByUserId($duplicateId)->delete($con);
+            UserPasskeyQuery::create()->filterByUserId($duplicateId)->delete($con);
 
             UserQuery::create()->filterByPersonId($duplicateId)->update(['PersonId' => $winnerId], $con);
             foreach ($settingCopies as $setting) {
@@ -889,7 +942,28 @@ final class PersonMergeService
             foreach ($roleCopies as $role) {
                 $role->setUserId($winnerId)->save($con);
             }
-            UserConfigQuery::create()->filterByPeronId($duplicateId)->update(['PeronId' => $winnerId], $con);
+            foreach ($configCopies as $config) {
+                $config->setPeronId($winnerId)->save($con);
+            }
+            foreach ($presetCopies as $preset) {
+                $preset->setUserId($winnerId)->save($con);
+            }
+            // A kept person whose sign-in is already disabled must not inherit
+            // these keys: turning sign-in back on would revive them.
+            $turnedOff = Propel::disableInstancePooling();
+            try {
+                $winnerState = PersonSigninQuery::create()->filterByPersonId($winnerId)->lockForUpdate()->findOne($con);
+                $winnerSignInDisabled = $winnerState !== null && $winnerState->getSignInDisabled();
+            } finally {
+                if ($turnedOff) {
+                    Propel::enableInstancePooling();
+                }
+            }
+            if (!$winnerSignInDisabled) {
+                foreach ($passkeyCopies as $passkey) {
+                    $passkey->setUserId($winnerId)->save($con);
+                }
+            }
         } else {
             UserConfigQuery::create()->filterByPeronId($duplicateId)->delete($con);
         }
@@ -946,13 +1020,17 @@ final class PersonMergeService
     private function repointActors(int $winnerId, int $duplicateId, ConnectionInterface $con): void
     {
         $actorColumns = [
+            [PersonImportantDateQuery::class, ['EnteredBy', 'EditedBy']],
+            [FamilyImportantDateQuery::class, ['EnteredBy', 'EditedBy']],
             [PersonQuery::class, ['EnteredBy', 'EditedBy']],
             [FamilyQuery::class, ['EnteredBy', 'EditedBy']],
             [NoteQuery::class, ['EnteredBy', 'EditedBy']],
+            [LifecycleRecordQuery::class, ['EnteredBy', 'EditedBy']],
             [PledgeQuery::class, ['EditedBy']],
             [DepositQuery::class, ['Enteredby']],
             [DonatedItemQuery::class, ['Enteredby']],
             [FundRaiserQuery::class, ['EnteredBy']],
+            [ExpenseQuery::class, ['EnteredBy']],
             [EventAttendQuery::class, ['CheckinId', 'CheckoutId']],
             [VolunteerMinistryQuery::class, ['CreatedByPersonId']],
             [VolunteerQualificationQuery::class, ['GrantedByPersonId']],
@@ -977,6 +1055,34 @@ final class PersonMergeService
         return gettext('Finance changes recorded by the duplicate');
     }
 
+    /** The preview's count of pledges and payments credited to the duplicate person. */
+    private static function personGivingLabel(): string
+    {
+        return gettext('Pledges and payments credited to this person');
+    }
+
+    /**
+     * Underlying row ids and attribution behind the person-credited giving count, so
+     * adding, removing or re-crediting a gift between preview and confirmation invalidates the plan.
+     *
+     * @return list<array{0: int, 1: ?int, 2: ?int, 3: string, 4: string}>
+     */
+    private function personGivingFingerprint(int $personId, ?ConnectionInterface $con): array
+    {
+        $rows = [];
+        foreach (PledgeQuery::create()->filterByPerId($personId)->orderById()->find($con) as $row) {
+            $rows[] = [
+                (int) $row->getId(),
+                $row->getFamId() === null ? null : (int) $row->getFamId(),
+                $row->getPerId() === null ? null : (int) $row->getPerId(),
+                (string) $row->getGroupKey(),
+                (string) $row->getPledgeOrPayment(),
+            ];
+        }
+
+        return $rows;
+    }
+
     /** The preview's count of receipt register actions by the duplicate. Like finance history, it stays out of the merge note. */
     private static function receiptActionsLabel(): string
     {
@@ -988,7 +1094,13 @@ final class PersonMergeService
      */
     private function writeAuditNote(int $winnerId, Person $duplicate, array $moves, ?string $duplicateUserName, bool $loginRemoved, int $actorId, ConnectionInterface $con): void
     {
-        $moves = array_filter($moves, static fn (array $move): bool => !in_array($move['label'], [self::financeChangesLabel(), self::receiptActionsLabel()], true));
+        $givingCount = null;
+        foreach ($moves as $move) {
+            if ($move['label'] === self::personGivingLabel()) {
+                $givingCount = $move['count'];
+            }
+        }
+        $moves = array_filter($moves, static fn (array $move): bool => !in_array($move['label'], [self::financeChangesLabel(), self::receiptActionsLabel(), self::personGivingLabel()], true));
         $actor = PersonQuery::create()->findPk($actorId, $con);
         $lines = [sprintf(
             gettext('%1$s merged the duplicate record %2$s (#%3$d) into this person.'),
@@ -1003,7 +1115,7 @@ final class PersonMergeService
             $lines[] = sprintf('%s: %d', $move['label'], $move['count']);
         }
         if ($loginRemoved && $duplicateUserName !== null) {
-            $lines[] = sprintf(gettext('The duplicate\'s login %s was removed.'), $duplicateUserName);
+            $lines[] = sprintf(gettext("The duplicate's login %s was removed."), $duplicateUserName);
         }
 
         $note = new Note();
@@ -1013,5 +1125,15 @@ final class PersonMergeService
         $note->setText(implode('<br>', array_map(InputUtils::escapeHTML(...), $lines)));
         $note->setEntered($actorId);
         $note->save($con);
+
+        if ($givingCount !== null && $givingCount > 0) {
+            $private = new Note();
+            $private->setPerId($winnerId);
+            $private->setType(self::NOTE_TYPE);
+            $private->setPrivate($actorId);
+            $private->setText(InputUtils::escapeHTML(sprintf('%s: %d', self::personGivingLabel(), $givingCount)));
+            $private->setEntered($actorId);
+            $private->save($con);
+        }
     }
 }

@@ -26,6 +26,7 @@ class FinanceAuditService
     public const ENTITY_PLEDGE_GROUP = 'pledge_group';
     public const ENTITY_DEPOSIT = 'deposit';
     public const ENTITY_PERSON = 'person';
+    public const ENTITY_EXPENSE = 'expense';
 
     public function record(
         string $action,
@@ -118,7 +119,7 @@ class FinanceAuditService
     {
         $rows = PledgeQuery::create()->filterByGroupKey($groupKey)->orderById()->lockForUpdate()->find($con);
 
-        return array_map([self::class, 'snapshotRow'], iterator_to_array($rows));
+        return array_map(self::snapshotRow(...), iterator_to_array($rows));
     }
 
     /**
@@ -249,7 +250,7 @@ class FinanceAuditService
     {
         try {
             return (int) AuthenticationManager::getCurrentUser()->getId();
-        } catch (\Throwable $e) {
+        } catch (\Throwable) {
             return 0;
         }
     }

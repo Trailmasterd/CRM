@@ -3,6 +3,8 @@
 namespace ChurchCRM\Service;
 
 use ChurchCRM\dto\SystemURLs;
+use ChurchCRM\Plugin\PluginManager;
+use ChurchCRM\Plugins\ExternalBackup\ExternalBackupPlugin;
 use ChurchCRM\Utils\URLValidator;
 
 /**
@@ -52,6 +54,23 @@ class AdminService
             }
         }
 
+        $backup = PluginManager::getPlugin('external-backup');
+        if ($backup instanceof ExternalBackupPlugin) {
+            $overdue = $backup->overdueAutomaticBackup();
+            if ($overdue !== null) {
+                $last = $overdue['lastBackup'];
+                $warnings[] = [
+                    'id' => 'cloud-backup-overdue-warning',
+                    'title' => gettext('Cloud backup is overdue'),
+                    'desc' => $last === ''
+                        ? gettext('Automatic cloud backups are on, and none has succeeded yet.')
+                        : sprintf(gettext('Automatic cloud backups are on. The last successful backup was %s.'), $last),
+                    'link' => SystemURLs::getRootPath() . '/plugins/external-backup/settings',
+                    'severity' => 'warning',
+                ];
+            }
+        }
+
         return $warnings;
     }
 
@@ -62,13 +81,7 @@ class AdminService
      */
     public function hasCriticalWarnings(): bool
     {
-        foreach ($this->getSystemWarnings() as $warning) {
-            if ($warning['severity'] === 'danger') {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any($this->getSystemWarnings(), static fn (array $warning): bool => $warning['severity'] === 'danger');
     }
 
     /**

@@ -18,12 +18,13 @@ use Propel\Runtime\Propel;
  * (#9313, A31, I5). Every change updates the rows in place, keeps
  * plg_EditedBy, and writes one finance audit entry per group.
  */
-final class GivingAttributionService
+final readonly class GivingAttributionService
 {
-    public const ACTION_CHANGE = 'attribution.change';
-    public const ACTION_FAMILY_MERGE = 'attribution.family-merge';
-    public const ACTION_FAMILY_CHANGE = 'attribution.family-change';
-    public const ACTION_PERSON_DELETED = 'attribution.person-deleted';
+    public const string ACTION_CHANGE = 'attribution.change';
+    public const string ACTION_FAMILY_MERGE = 'attribution.family-merge';
+    public const string ACTION_PERSON_MERGE = 'attribution.person-merge';
+    public const string ACTION_FAMILY_CHANGE = 'attribution.family-change';
+    public const string ACTION_PERSON_DELETED = 'attribution.person-deleted';
 
     private FinanceAuditService $audit;
 
@@ -73,9 +74,9 @@ final class GivingAttributionService
      *
      * @throws \UnexpectedValueException when the target family does not exist
      */
-    public function moveFamilyDonations(int $fromFamilyId, int $toFamilyId): int
+    public function moveFamilyDonations(int $fromFamilyId, int $toFamilyId, ?ConnectionInterface $con = null): int
     {
-        $con = $this->connection();
+        $con ??= $this->connection();
 
         return TransactionConflict::retry($con, function () use ($fromFamilyId, $toFamilyId, $con): int {
             // Family row before the pledge rows: the order a family merge and
@@ -88,6 +89,41 @@ final class GivingAttributionService
             $rows = PledgeQuery::create()->filterByFamId($fromFamilyId)->orderById()->lockForUpdate()->find($con);
             foreach ($this->byGroup($rows) as $groupKey => $groupRows) {
                 $this->rewrite($groupKey, $groupRows, self::ACTION_FAMILY_MERGE, null, $toFamilyId, $con, keepPerson: true);
+            }
+
+            return $rows->count();
+        });
+    }
+
+    /**
+     * Moves every pledge and payment credited to a merged duplicate person onto
+     * the kept person, across all years, preserving each row's existing family
+     * (including NULL), amounts, dates, deposit/receipt links and last-edit fields.
+     *
+     * @return int rows moved
+     */
+    public function movePersonDonations(int $duplicatePersonId, int $winnerPersonId, ?ConnectionInterface $con = null): int
+    {
+        $con ??= $this->connection();
+
+        return TransactionConflict::retry($con, function () use ($duplicatePersonId, $winnerPersonId, $con): int {
+            PersonDeletionService::lockPeople([$duplicatePersonId, $winnerPersonId, $this->actorPersonId], $con);
+            FinanceAuditService::lockActor($this->actorPersonId, $con);
+            $rows = PledgeQuery::create()->filterByPerId($duplicatePersonId)->orderById()->lockForUpdate()->find($con);
+            foreach ($this->byGroup($rows) as $groupKey => $groupRows) {
+                $before = $this->audit->snapshotGroup($groupKey, $con);
+                foreach ($groupRows as $row) {
+                    $row->setPerId($winnerPersonId)->save($con);
+                }
+                $this->audit->record(
+                    self::ACTION_PERSON_MERGE,
+                    FinanceAuditService::ENTITY_PLEDGE_GROUP,
+                    $groupKey,
+                    $before,
+                    $this->audit->snapshotGroup($groupKey, $con),
+                    $this->actorPersonId,
+                    $con
+                );
             }
 
             return $rows->count();
@@ -173,7 +209,7 @@ final class GivingAttributionService
     {
         $rows = PledgeQuery::create()->filterByPerId($personId)->orderById()->lockForUpdate()->find($con);
         foreach ($this->byGroup($rows) as $groupKey => $groupRows) {
-            $before = array_map([FinanceAuditService::class, 'snapshotRow'], iterator_to_array($groupRows));
+            $before = array_map(FinanceAuditService::snapshotRow(...), iterator_to_array($groupRows));
             foreach ($groupRows as $row) {
                 if ($row->getFamId() === null) {
                     $row->delete($con);

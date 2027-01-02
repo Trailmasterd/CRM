@@ -93,7 +93,7 @@ $url = SystemURLs::getRootPath() . '/admin/import/batches';
                     <h3 class="card-title"><?= gettext('Values Not Imported') ?></h3>
                 </div>
                 <div class="card-body">
-                    <p><?= gettext('These values were not imported. Correct them in your file, then import the corrected rows again.') ?></p>
+                    <p><?= gettext('For values that can only be imported when a family is created, edit the family record. For other values, review the reason before retrying the import.') ?></p>
                     <?php if ($verification['unusedValuesTotal'] > count($verification['unusedValues'])) { ?>
                         <p id="importBatchUnusedShown"><?= sprintf(gettext('Showing the first %1$d of %2$d.'), count($verification['unusedValues']), $verification['unusedValuesTotal']) ?></p>
                     <?php } ?>
@@ -144,6 +144,16 @@ $url = SystemURLs::getRootPath() . '/admin/import/batches';
                             <dd class="col-3 col-sm-4 text-end text-sm-start" data-reason="<?= InputUtils::escapeAttribute($reason) ?>"><?= (int) $item['count'] ?></dd>
                         <?php } ?>
                     </dl>
+                    <?php if ($section === 'notes' && $verification['updatedPeople'] !== []) { ?>
+                        <?php if ($verification['updatedPeopleTotal'] > count($verification['updatedPeople'])) { ?>
+                            <p class="mt-3 mb-2" id="importBatchUpdatedShown"><?= sprintf(gettext('Showing the first %1$d of %2$d.'), count($verification['updatedPeople']), $verification['updatedPeopleTotal']) ?></p>
+                        <?php } ?>
+                        <ul class="mt-3 mb-0" id="importBatchUpdatedPeople">
+                            <?php foreach ($verification['updatedPeople'] as $person) { ?>
+                                <li><a href="<?= InputUtils::escapeAttribute($person['url']) ?>"><?= InputUtils::escapeHTML($person['name']) ?></a><?php if ($person['deceased']) { ?><span class="badge bg-secondary-lt text-secondary ms-1"><?= gettext('Deceased') ?></span><?php } ?></li>
+                            <?php } ?>
+                        </ul>
+                    <?php } ?>
                 </div>
             </div>
         <?php } ?>
@@ -164,12 +174,51 @@ $url = SystemURLs::getRootPath() . '/admin/import/batches';
             </div>
         <?php } ?>
 
+        <?php $blockers = $verification['blockers']; ?>
+        <?php if ($blockers['records'] !== []) { ?>
+            <div class="card mb-3" id="importBatchBlockers">
+                <div class="card-header">
+                    <h3 class="card-title"><?= gettext('Before You Can Remove This Batch') ?></h3>
+                </div>
+                <div class="card-body">
+                    <p><?= gettext('These records still use data from this import. Open each one to remove or reassign it.') ?></p>
+                    <?php if ($blockers['batches'] !== []) { ?>
+                        <h4><?= gettext('Import batches to remove first') ?></h4>
+                        <ul id="importBatchDependents">
+                            <?php foreach ($blockers['batches'] as $item) { ?>
+                                <li class="text-break"><a href="<?= InputUtils::escapeAttribute($item['url']) ?>"><?= InputUtils::escapeHTML($item['name']) ?></a></li>
+                            <?php } ?>
+                        </ul>
+                    <?php } ?>
+                    <?php foreach ($blockers['records'] as $blocker) { ?>
+                        <h4 class="mt-3"><?= InputUtils::escapeHTML(mb_ucfirst($blocker['label'])) ?></h4>
+                        <?php if ($blocker['help'] !== null) { ?>
+                            <p><?= InputUtils::escapeHTML($blocker['help']) ?></p>
+                        <?php } ?>
+                        <ul class="mb-1">
+                            <?php foreach ($blocker['items'] as $item) { ?>
+                                <li class="text-break"><a href="<?= InputUtils::escapeAttribute($item['url']) ?>"><?= InputUtils::escapeHTML($item['name']) ?></a></li>
+                            <?php } ?>
+                        </ul>
+                        <?php if ($blocker['total'] > count($blocker['items'])) { ?>
+                            <p class="text-secondary"><?= sprintf(gettext('Showing the first %1$d of %2$d.'), count($blocker['items']), $blocker['total']) ?></p>
+                        <?php } ?>
+                    <?php } ?>
+                </div>
+            </div>
+        <?php } ?>
+
         <div class="card">
             <div class="card-header">
                 <h3 class="card-title"><?= gettext('Remove Import Batch') ?></h3>
             </div>
             <div class="card-body">
-                <p class="mb-0"><?= gettext('Removing an import batch deletes the records it created. Changes to existing records stay in place.') ?></p>
+                <p class="mb-0"><?= $verification['restorable'] > 0
+                    ? gettext('Removing an import batch deletes the records it created and puts back the details it changed on existing people. Details edited after the import stay as they are.')
+                    : gettext('Removing an import batch deletes the records it created. Changes to existing records stay in place.') ?></p>
+                <?php if ($verification['restorable'] > 0) { ?>
+                    <p class="mt-2 mb-0" id="importBatchRestorable"><?= sprintf(gettext('Existing people whose earlier details will be put back: %d'), $verification['restorable']) ?></p>
+                <?php } ?>
                 <?php if (!$verification['removable']) { ?>
                     <p class="mt-2 mb-0"><?= gettext('There are no records left to delete from this batch.') ?></p>
                 <?php } ?>
@@ -227,6 +276,12 @@ $url = SystemURLs::getRootPath() . '/admin/import/batches';
                         $confirmMessage .= ' ' . gettext('Removing these people and families also deletes data added after the import.') . ' ' . implode(', ', $extraParts) . '.';
                     }
                 }
+                if ($verification['restorable'] > 0) {
+                    $restoreMessage = sprintf(gettext('Existing people whose earlier details will be put back: %d'), $verification['restorable']) . '.';
+                    $confirmMessage = $confirmMessage === ''
+                        ? sprintf(gettext('Undo the import of %s?'), $batch->getSourceFile()) . ' ' . $restoreMessage . ' ' . gettext('This cannot be undone.')
+                        : $confirmMessage . ' ' . $restoreMessage;
+                }
                 ?>
                 <form method="post" class="btn-list"<?php if ($confirmMessage !== '') { ?> data-confirm="<?= InputUtils::escapeAttribute($confirmMessage) ?>"<?php } ?>>
                     <input type="hidden" name="csrf_token" value="<?= InputUtils::escapeAttribute(CSRFUtils::generateToken()) ?>">
@@ -239,7 +294,7 @@ $url = SystemURLs::getRootPath() . '/admin/import/batches';
     <?php } elseif (count($batches) === 0) { ?>
         <p><?= gettext('No import batches yet.') ?></p>
     <?php } else { ?>
-        <p><?= gettext('Removing an import batch deletes the records it created. Changes to existing records stay in place.') ?></p>
+        <p><?= gettext('Removing an import batch deletes the records it created and puts back the details it changed on existing people. Details edited after the import stay as they are.') ?></p>
         <div class="card">
             <div class="table-responsive">
                 <table class="table table-vcenter card-table">

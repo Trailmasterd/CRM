@@ -2,7 +2,6 @@
 
 namespace ChurchCRM\Utils;
 
-use ChurchCRM\Bootstrapper;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\Service\Geocoding\GeocodeOutcome;
 use ChurchCRM\Service\Geocoding\GeocoderChain;
@@ -13,16 +12,16 @@ class GeoUtils
      * Street-type words that may follow a bare street number ("5 Avenue" -> "5th Avenue").
      * English only; addresses in other languages are left untouched.
      */
-    private const STREET_TYPES = 'st|str|street|ave|avenue|pl|place|ter|terr|terrace|rd|road|ln|lane|way|ct|court|'
+    private const string STREET_TYPES = 'st|str|street|ave|avenue|pl|place|ter|terr|terrace|rd|road|ln|lane|way|ct|court|'
         . 'dr|drive|blvd|boulevard|cir|circle|pkwy|parkway|trl|trail|hwy|highway|loop|run|path|walk|row|sq|square';
 
     /**
      * Trailing unit designators that geocoders cannot use ("Apt 215", "#231", "Unit B", "Suite 4").
      */
     /** Words that put a route number in front of a street type ("FM 1960 Rd"): that number is not a numbered street. */
-    private const ROUTE_PREFIXES = 'fm|rm|cr|sr|us|ih|sh|pr|hwy|highway|route|rte|rt|county|co|state';
+    private const string ROUTE_PREFIXES = 'fm|rm|cr|sr|us|ih|sh|pr|hwy|highway|route|rte|rt|county|co|state';
 
-    private const UNIT_DESIGNATORS = '#|apt\.?|apartment|unit|suite|ste\.?|lot|bldg\.?|building|fl\.?|floor|rm\.?|room';
+    private const string UNIT_DESIGNATORS = '#|apt\.?|apartment|unit|suite|ste\.?|lot|bldg\.?|building|fl\.?|floor|rm\.?|room';
 
     /**
      * Normalise a street line before it is sent to a geocoder.
@@ -63,7 +62,8 @@ class GeoUtils
 
         // Strip trailing unit designators, with or without a separating comma/space.
         // Loop: "Apt 215 Suite 3300" stacks two, and the anchored pattern removes one per pass.
-        $unitPattern = '/\s*(?:' . self::UNIT_DESIGNATORS . ')\s*[\w-]+\s*$/iu';
+        // A designator is a whole word, so "Winchester" and "Charlotte" keep their endings.
+        $unitPattern = '/\s*(?:#|(?<!\p{L})(?=\p{L})(?:' . self::UNIT_DESIGNATORS . ')(?!\p{L}))\s*[\w-]+\s*$/iu';
         do {
             $before = $street;
             $street = preg_replace($unitPattern, '', $street) ?? $street;
@@ -200,25 +200,6 @@ class GeoUtils
         return '';
     }
 
-    public static function drivingDistanceMatrix($address1, $address2): array
-    {
-        $logger = LoggerUtils::getAppLogger();
-        $localeInfo = Bootstrapper::getCurrentLocale();
-        $url = 'https://maps.googleapis.com/maps/api/distancematrix/json?';
-        $url = $url . 'language=' . $localeInfo->getShortLocale();
-        $url = $url . '&origins=' . urlencode($address1);
-        $url = $url . '&destinations=' . urlencode($address2);
-        $logger->debug($url);
-        $gMapsResponse = file_get_contents($url);
-        $details = json_decode($gMapsResponse, true, 512);
-        $matrixElements = $details['rows'][0]['elements'][0];
-
-        return [
-            'distance' => $matrixElements['distance']['text'],
-            'duration' => $matrixElements['duration']['text'],
-        ];
-    }
-
     // Function takes latitude and longitude
     // of two places as input and returns the
     // distance in miles.
@@ -238,7 +219,9 @@ class GeoUtils
         $lon2 = deg2rad($lon2);
 
         // determine angle between between points in radians
-        $radians = acos(sin($lat1) * sin($lat2) + cos($lat1) * cos($lat2) * cos($lon1 - $lon2));
+        $cosine = sin($lat1) * sin($lat2) + cos($lat1) * cos($lat2) * cos($lon1 - $lon2);
+        // Floating-point rounding can place the cosine outside the valid range of acos().
+        $radians = acos(max(-1.0, min(1.0, $cosine)));
 
         // mean radius of Earth in kilometers
         $radius = 6371.0;

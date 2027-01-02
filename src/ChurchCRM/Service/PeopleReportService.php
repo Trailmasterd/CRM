@@ -35,8 +35,8 @@ class PeopleReportService
     public const LABEL_PERSON = 'indiv';
     public const LABEL_HOUSEHOLD = 'fam';
 
-    private const FAMILY_ROLE_HEAD = 1;
-    private const FAMILY_ROLE_SPOUSE = 2;
+    private const int FAMILY_ROLE_HEAD = 1;
+    private const int FAMILY_ROLE_SPOUSE = 2;
 
     /**
      * A report with 'labelGrouping' addresses its labels itself (each row carries a LabelMode);
@@ -180,7 +180,7 @@ class PeopleReportService
     public function getPropertyOptions(): array
     {
         $options = [];
-        foreach (PropertyQuery::create()->filterByProClass('p')->orderByProName()->find() as $property) {
+        foreach (PropertyQuery::create()->filterByProClass('p')->filterByProActive(true)->orderByProName()->find() as $property) {
             $options[(int) $property->getProId()] = gettext($property->getProName());
         }
 
@@ -480,7 +480,7 @@ class PeopleReportService
             }
         }
 
-        return array_map('array_values', $entries);
+        return array_map(array_values(...), $entries);
     }
 
     /**
@@ -489,7 +489,8 @@ class PeopleReportService
     private function personByProperty(int $propertyId, array $classifications): array
     {
         $valuesByPerson = [];
-        $assignments = RecordPropertyQuery::create()->filterByPropertyId($propertyId)->find();
+        $assignments = RecordPropertyQuery::create()->filterByPropertyId($propertyId)
+            ->usePropertyQuery()->filterByProClass('p')->filterByProActive(true)->endUse()->find();
         foreach ($assignments as $assignment) {
             $valuesByPerson[(int) $assignment->getRecordId()] = (string) $assignment->getPropertyValue();
         }
@@ -586,7 +587,7 @@ class PeopleReportService
             ->select('PersonId')
             ->find()
             ->toArray();
-        $attended = array_values(array_unique(array_map('intval', $attended)));
+        $attended = array_values(array_unique(array_map(intval(...), $attended)));
 
         // A follow-up list: deceased people are left out, as mailing labels already do.
         $query = PersonQuery::create()->filterByLiving()->leftJoinWithFamily()->orderByLastName()->orderByFirstName();
@@ -641,7 +642,7 @@ class PeopleReportService
     {
         $query = PersonQuery::create()
             ->filterByFmrId([self::FAMILY_ROLE_HEAD, self::FAMILY_ROLE_SPOUSE])
-            ->useFamilyQuery()
+            ->useFamilyQuery(null, Criteria::INNER_JOIN)
                 ->filterByWeddingDate(null, Criteria::ISNOTNULL)
                 ->where('MONTH(' . FamilyTableMap::COL_FAM_WEDDINGDATE . ') = ?', $month, \PDO::PARAM_INT)
             ->endUse()

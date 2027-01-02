@@ -121,7 +121,7 @@ describe("Member Portal — account pages for staff", () => {
         cy.url({ timeout: 10000 }).should("include", "/portal/profile/password");
         cy.url().should("not.include", "/v2/");
         cy.get(".portal-shell").should("exist");
-        cy.contains("Incorrect password supplied for current user").should("exist");
+        cy.contains("The current password you entered is not correct").should("exist");
         cy.get("#OldPassword").should("exist");
     });
 
@@ -152,7 +152,7 @@ describe("Member Portal — account pages for staff", () => {
  * Member Portal — a portal account with no family record.
  *
  * The default administrator is the seed's own case: user 1 resolves to person 1
- * ("Church Admin"), whose `per_fam_ID` is 0. `/portal/family` therefore has no
+ * ("Church Admin"), whose `per_fam_ID` is NULL. `/portal/family` therefore has no
  * family to show, and it used to answer the portal's 404 page — "This page was
  * not found" — which reads like a broken link rather than a fact about the
  * member's record. It is now a normal portal page that names the situation and

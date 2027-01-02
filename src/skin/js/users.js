@@ -1,5 +1,5 @@
 $(document).ready(() => {
-  $("#user-listing-table").DataTable(window.CRM.plugin.dataTable);
+  $("#user-listing-table").DataTable(window.CRM.plugin.peopleDataTable);
 
   $(".setting-tip").click(function () {
     window.CRM.alertAction("", $(this).data("tip"), { backdrop: true, className: "setting-tip-box" });
@@ -38,6 +38,27 @@ $(document).ready(() => {
   $(document).on("click", ".js-reset-login-count", function (e) {
     e.preventDefault();
     restUserLoginCount($(this).data("user_id"), $(this).data("user_name"));
+  });
+
+  $(document).on("click", ".js-remove-staff-passkey", function (e) {
+    e.preventDefault();
+    const button = $(this);
+    const userId = button.data("user_id");
+    const passkeyId = button.data("passkey_id");
+    const token = button.closest("[data-csrf-token]").data("csrfToken") || "";
+    window.CRM.confirmAction(
+      i18next.t("Action Confirmation"),
+      "<p>" + i18next.t("Remove this passkey? The person will no longer be able to sign in with it.") + "</p>",
+      () => {
+        window.CRM.AdminAPIRequest({
+          path: "user/" + userId + "/passkeys/" + passkeyId,
+          method: "DELETE",
+          headers: { "X-CSRF-Token": token },
+        }).done(() => {
+          window.location.reload();
+        });
+      },
+    );
   });
 
   $(document).on("click", ".js-disable-2fa", function (e) {

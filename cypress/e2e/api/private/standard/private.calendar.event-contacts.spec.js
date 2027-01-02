@@ -24,7 +24,7 @@ describe("API Private Calendar Event Contacts", () => {
     });
 
     it("clears both optional references when their contact is deleted", () => {
-        cy.setupAdminSession();
+        cy.setupAdminApiSession();
         cy.createPersonWithBirthday({ name: "EventContact", lastName: "FK13867" }).then((id) => { personId = id; });
         cy.makePrivateAdminAPICall("POST", "/api/events", {
             Title: "Contact FK13867", Type: 1, Start: "2030-02-03T09:00:00", End: "2030-02-03T10:00:00", PinnedCalendars: [],
@@ -44,8 +44,58 @@ describe("API Private Calendar Event Contacts", () => {
         });
     });
 
+    it("creates an event when PinnedCalendars is omitted or null", () => {
+        const createdIds = [];
+        cy.setupAdminApiSession();
+        for (const [label, extra] of [
+            ["omitted", {}],
+            ["null", { PinnedCalendars: null }],
+        ]) {
+            cy.makePrivateAdminAPICall("POST", "/api/events", {
+                Title: `No pinned calendars (${label}) FK13867`, Type: 1, Start: "2030-02-05T09:00:00", End: "2030-02-05T10:00:00", ...extra,
+            }, 200).then(({ body }) => {
+                expect(body.success).to.eq(true);
+                createdIds.push(body.eventId);
+                cy.makePrivateAdminAPICall("GET", `/api/events/${body.eventId}`, null, 200)
+                    .its("body.PinnedCalendars").should("deep.eq", []);
+            });
+        }
+        cy.then(() => cy.cleanupEvents(createdIds));
+    });
+
     const EVENT_WITH_CONTACTS = 3;
     const EVENT_WITHOUT_CONTACTS = 1;
+
+    describe("Event contact birth years", () => {
+        let privacyEventId;
+
+        before(() => {
+            cy.makePrivateAdminAPICall("POST", "/api/events", {
+                Title: "Event contact birth year privacy", Type: 1, Start: "2030-02-04T09:00:00", End: "2030-02-04T10:00:00", PinnedCalendars: [],
+            }, 200).then(({ body }) => {
+                privacyEventId = body.eventId;
+                assignEventContacts(privacyEventId, 105);
+            });
+        });
+
+        after(() => {
+            if (privacyEventId) cy.cleanupEvents([privacyEventId]);
+        });
+
+        it("matches the person API for both contact lookups", () => {
+            for (const [request, birthYear] of [
+                [cy.makePrivateNoPermAPICall, null],
+                [cy.makePrivateEditRecordsAPICall, 1985],
+            ]) {
+                for (const contact of ["primarycontact", "secondarycontact"]) {
+                    request("GET", `/api/events/${privacyEventId}/${contact}`, null, 200).its("body").should("include", {
+                        Id: 105, BirthMonth: 3, BirthDay: 30, BirthYear: birthYear,
+                    });
+                }
+                request("GET", "/api/person/105", null, 200).its("body.BirthYear").should("eq", birthYear);
+            }
+        });
+    });
 
     describe("GET /api/events/{id}/primarycontact", () => {
         it("Returns 200 with the person JSON when a primary contact is set", () => {

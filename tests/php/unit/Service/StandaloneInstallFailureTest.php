@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ChurchCRM\Service;
 
+use ChurchCRM\dto\SystemURLs;
 use Tester\Assert;
 
 require dirname(__DIR__, 2) . '/bootstrap.php';
@@ -52,7 +53,7 @@ $fallbackId = new \ReflectionMethod(TelemetryService::class, 'unconfiguredInstal
 $previousScript = $_SERVER['SCRIPT_NAME'] ?? null;
 $previousScriptFile = $_SERVER['SCRIPT_FILENAME'] ?? null;
 $previousRequestUri = $_SERVER['REQUEST_URI'] ?? null;
-\ChurchCRM\dto\SystemURLs::init('/churchcrm', [], APP_ROOT);
+SystemURLs::init('/churchcrm', [], APP_ROOT);
 foreach ([
     ['/churchcrm/errors/index.php', APP_ROOT . '/errors/index.php', '/churchcrm/errors/index.php'],
     ['/churchcrm/index.php', APP_ROOT . '/index.php', '/churchcrm/index.php'],
@@ -67,6 +68,18 @@ foreach ([
         Assert::same($fallbackId->invoke(null), \standaloneUnconfiguredInstallId(APP_ROOT));
     }
 }
+// Varying Host values give the same standalone fallback ID; a separate
+// server-side root (another installation) gives a different one.
+$_SERVER['HTTP_HOST'] = 'grace.example.org';
+$standaloneId = \standaloneUnconfiguredInstallId(APP_ROOT);
+foreach (['hope.example.org', 'evil.example.org:9999', '[2001:db8::2]:8080'] as $varyingHost) {
+    $_SERVER['HTTP_HOST'] = $varyingHost;
+    Assert::same($standaloneId, \standaloneUnconfiguredInstallId(APP_ROOT));
+}
+$otherStandaloneRoot = sys_get_temp_dir() . '/crm-standalone-other-' . bin2hex(random_bytes(6));
+mkdir($otherStandaloneRoot);
+Assert::notSame($standaloneId, \standaloneUnconfiguredInstallId($otherStandaloneRoot));
+rmdir($otherStandaloneRoot);
 unset($_SERVER['HTTP_HOST']);
 if ($previousScript === null) {
     unset($_SERVER['SCRIPT_NAME']);
@@ -83,3 +96,55 @@ if ($previousRequestUri === null) {
 } else {
     $_SERVER['REQUEST_URI'] = $previousRequestUri;
 }
+
+// Standalone failures carry the release version and whatever install context the page can see.
+$clearInstallSource = static function (): void {
+    putenv('CHURCHCRM_INSTALL_SOURCE');
+    unset($_ENV['CHURCHCRM_INSTALL_SOURCE'], $_SERVER['CHURCHCRM_INSTALL_SOURCE']);
+};
+$clearInstallSource();
+$composer = json_decode((string) file_get_contents(APP_ROOT . '/composer.json'), true);
+$bare = \standaloneInstallFailureProperties('php_unsupported', 'production', null, false, false);
+Assert::same($composer['version'], $bare['crm_version']);
+Assert::notSame('', $bare['crm_version']);
+Assert::notSame('Unknown', $bare['crm_version']);
+Assert::same('production', $bare['install_profile']);
+Assert::same('php_unsupported', $bare['failure_reason']);
+Assert::false(array_key_exists('install_source', $bare));
+Assert::false(array_key_exists('container', $bare));
+Assert::false(array_key_exists('database_error_code', $bare));
+Assert::same(
+    ['failure_reason', 'php_version', 'crm_version', 'install_profile', '$lib', '$geoip_disable', '$process_person_profile'],
+    array_keys($bare)
+);
+
+putenv('CHURCHCRM_INSTALL_SOURCE=panel');
+$full = \standaloneInstallFailureProperties('database_host_unreachable', 'demo', 2002, true, true);
+Assert::same('panel', $full['install_source']);
+Assert::same('docker', $full['container']);
+Assert::same(2002, $full['database_error_code']);
+Assert::same($composer['version'], $full['crm_version']);
+Assert::same('demo', $full['install_profile']);
+Assert::same(
+    ['failure_reason', 'php_version', 'crm_version', 'install_profile', '$lib', '$geoip_disable', '$process_person_profile', 'install_source', 'container', 'database_error_code'],
+    array_keys($full)
+);
+
+Assert::same('podman', \standaloneContainer(false, true));
+Assert::same(null, \standaloneContainer(false, false));
+
+putenv('CHURCHCRM_INSTALL_SOURCE=   ');
+Assert::false(array_key_exists('install_source', \standaloneInstallFailureProperties('config_invalid', 'production', null, false, false)));
+
+// "false" is a real channel name here. Only the CI check treats that word as unset.
+putenv('CHURCHCRM_INSTALL_SOURCE=false');
+Assert::same('false', \standaloneInstallFailureProperties('config_invalid', 'production', null, false, false)['install_source']);
+
+$clearInstallSource();
+$_SERVER['CHURCHCRM_INSTALL_SOURCE'] = '  softaculous  ';
+Assert::same('softaculous', \standaloneInstallFailureProperties('config_invalid', 'demo', null, false, false)['install_source']);
+
+$clearInstallSource();
+$_ENV['CHURCHCRM_INSTALL_SOURCE'] = 'wizard';
+Assert::same('wizard', \standaloneInstallFailureProperties('config_invalid', 'production', null, false, false)['install_source']);
+$clearInstallSource();

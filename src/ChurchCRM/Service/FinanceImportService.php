@@ -20,6 +20,9 @@ use UnexpectedValueException;
 
 final class FinanceImportService
 {
+    // Increment when the duplicate-review policy changes so pending drafts require a new review.
+    public const int DUPLICATE_REVIEW_VERSION = 2;
+
     public function families(): array
     {
         return FamilyQuery::create()->orderByName()->orderById()->select(['Id', 'Name', 'Envelope', 'ExternalId', 'DateDeactivated'])->find()->getData();
@@ -27,7 +30,9 @@ final class FinanceImportService
 
     public function matchFamilies(array $records, array $families): array
     {
-        $byExternalId = $byEnvelope = $byName = [];
+        $byExternalId = [];
+        $byEnvelope = [];
+        $byName = [];
         foreach ($families as $family) {
             $externalId = (string) $family['ExternalId'];
             if ($externalId !== '') {
@@ -133,13 +138,16 @@ final class FinanceImportService
      * @param array<int, array> $overrides CSV record number => the match the reviewer saw when including it; a row that
      *                                     matches anything else at commit is skipped
      * @param array<int, array> $reviewed  the matches the reviewer was shown; a row among them that was not included stays
-     *                                     skipped even when it no longer matches
+     *                                     skipped even when it no longer matches; a match marked 'gone' is a row an
+     *                                     upgrade refresh kept for review after its match disappeared, skipped until a
+     *                                     new choice includes it
      */
     public function preview(array $records, array $matches, array $funds, array $overrides = [], ?ConnectionInterface $connection = null, array $reviewed = []): array
     {
         $familyIds = array_values(array_unique(array_filter($matches)));
         $fundIds = array_values(array_unique(array_filter(array_column($funds, 'id'))));
-        $seen = $seenChecks = [];
+        $seen = [];
+        $seenChecks = [];
         if ($familyIds !== [] && $fundIds !== []) {
             $query = PledgeQuery::create()
                 ->filterByFamId($familyIds)
@@ -193,11 +201,22 @@ final class FinanceImportService
                 $checkMatch !== null => ['reason' => 'duplicateCheck', ...$checkMatch, 'check' => null],
                 default => null,
             };
-            if ($match === null && isset($overrides[$number])) {
+            // A refresh kept this row for review after the match it was reviewed against disappeared.
+            // It stays listed and skipped until the reviewer makes a new row-level choice.
+            $goneMatch = $match === null && ($reviewed[$number]['gone'] ?? false) === true ? $reviewed[$number] : null;
+            if ($goneMatch !== null) {
+                $result['duplicates'][] = $number;
+                $result['matches'][$number] = $goneMatch;
+                if (($overrides[$number] ?? null) !== $goneMatch) {
+                    $result['skipped'][$number] = $goneMatch['reason'];
+                    continue;
+                }
+            }
+            if ($goneMatch === null && $match === null && isset($overrides[$number])) {
                 $result['skipped'][$number] = $overrides[$number]['reason'];
                 continue;
             }
-            if ($match === null && isset($reviewed[$number])) {
+            if ($goneMatch === null && $match === null && isset($reviewed[$number])) {
                 $result['skipped'][$number] = $reviewed[$number]['reason'];
                 continue;
             }
@@ -232,7 +251,7 @@ final class FinanceImportService
 
     public function commit(string $id, array $records, array $matches, array $funds, array $overrides, array $reviewed, string $filename): array
     {
-        AuthService::requireUserGroupMembership('bAdmin');
+        AuthService::requireUserGroupMembership('financeSettings');
         AuthService::requireUserGroupMembership('bFinance');
         $userId = AuthenticationManager::getCurrentUser()->getId();
         $connection = Propel::getWriteConnection(PledgeTableMap::DATABASE_NAME);
@@ -308,6 +327,9 @@ final class FinanceImportService
         }
     }
 
+    /**
+     * @param array<string, mixed> $preview
+     */
     public function recordRefusal(array $preview, string $reason): string
     {
         $id = bin2hex(random_bytes(16));
@@ -353,6 +375,9 @@ final class FinanceImportService
             ->save($connection);
     }
 
+    /**
+     * @param array<string, mixed> $result
+     */
     private static function batchReport(array $result, int $rows): array
     {
         $report = ['rows' => $rows, 'expected' => ['funds' => $result['fundsCreated']], 'cents' => []];

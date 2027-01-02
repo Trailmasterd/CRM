@@ -13,9 +13,6 @@ use ChurchCRM\Utils\LoggerUtils;
 
 class NewPersonOrFamilyEmail extends BaseEmail
 {
-    /** @var Family|Person|mixed */
-    private $relatedObject;
-
     /**
      * Send the new-person/family notification if a recipient list is configured.
      * No-op when sNewPersonNotificationRecipientIDs is empty. Email failures are
@@ -31,18 +28,16 @@ class NewPersonOrFamilyEmail extends BaseEmail
         $email = new self($relatedObject);
         if (!$email->send()) {
             $label = $relatedObject instanceof Family ? 'New Family' : 'New Person';
-            LoggerUtils::getAppLogger()->warning($label . ' Notification Email Error: ' . $email->getError());
+            LoggerUtils::getAppLogger()->warning('New person or family notification email failed', ['type' => $label, 'error' => $email->getError()]);
         }
     }
 
     /**
-     * @param Family|Person|mixed $RelatedObject
+     * @param Family|Person|mixed $relatedObject
      * @throws \PHPMailer\PHPMailer\Exception
      */
-    public function __construct($RelatedObject)
+    public function __construct(private $relatedObject)
     {
-        $this->relatedObject = $RelatedObject;
-
         $toAddresses = [];
         $recipientPeople = explode(',', SystemConfig::getValue('sNewPersonNotificationRecipientIDs'));
 
@@ -70,7 +65,8 @@ class NewPersonOrFamilyEmail extends BaseEmail
     {
         if ($this->relatedObject instanceof Person) {
             return gettext('New Person Added');
-        } elseif ($this->relatedObject instanceof Family) {
+        }
+        if ($this->relatedObject instanceof Family) {
             return gettext('New Family Added');
         }
 
@@ -112,7 +108,8 @@ class NewPersonOrFamilyEmail extends BaseEmail
     {
         if ($this->relatedObject instanceof Family) {
             return SystemURLs::getURL() . '/people/family/' . $this->relatedObject->getId();
-        } elseif ($this->relatedObject instanceof Person) {
+        }
+        if ($this->relatedObject instanceof Person) {
             return SystemURLs::getURL() . '/people/view/' . $this->relatedObject->getId();
         }
 
@@ -123,7 +120,8 @@ class NewPersonOrFamilyEmail extends BaseEmail
     {
         if ($this->relatedObject instanceof Family) {
             return gettext('View Family Page');
-        } elseif ($this->relatedObject instanceof Person) {
+        }
+        if ($this->relatedObject instanceof Person) {
             return gettext('View Person Page');
         }
 

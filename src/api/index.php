@@ -2,13 +2,14 @@
 
 require_once __DIR__ . '/../Include/LoadConfigs.php';
 
+use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\Slim\RouteCache;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\Plugin\PluginManager;
 use ChurchCRM\Slim\Middleware\AuthMiddleware;
 use ChurchCRM\Slim\Middleware\CorsMiddleware;
 use ChurchCRM\Slim\Middleware\LoginAsPersonMiddleware;
-use ChurchCRM\Slim\Middleware\VersionMiddleware;
+use ChurchCRM\Slim\Middleware\SecurityHeadersMiddleware;
 use ChurchCRM\Slim\SlimUtils;
 use ChurchCRM\Volunteer\Middleware\VolunteerPortalMemberMiddleware;
 use Slim\Factory\AppFactory;
@@ -26,14 +27,14 @@ $app->addRoutingMiddleware();
 
 // Error middleware must be added AFTER routing (Slim 4 LIFO: last added = first executed)
 // displayErrorDetails driven by config: true in debug mode, false in production
-$errorMiddleware = $app->addErrorMiddleware(\ChurchCRM\dto\SystemConfig::debugEnabled(), true, true);
+$errorMiddleware = $app->addErrorMiddleware(SystemConfig::debugEnabled(), true, true);
 SlimUtils::registerDefaultJsonErrorHandler($errorMiddleware);
 
 $app->add(new CorsMiddleware());
 $app->add(new VolunteerPortalMemberMiddleware());
 $app->add(new LoginAsPersonMiddleware());
 $app->add(AuthMiddleware::class);
-$app->add(VersionMiddleware::class);
+$app->add(SecurityHeadersMiddleware::class);
 
 // Initialize plugin system so hook-based plugins (e.g. HookManager::doAction(Hooks::CRON_RUN)
 // from the background timer job endpoint) have their listeners registered
@@ -45,9 +46,11 @@ require __DIR__ . '/routes/calendar/calendar.php';
 require __DIR__ . '/routes/locations.php';
 require __DIR__ . '/routes/finance/finance-deposits.php';
 require __DIR__ . '/routes/finance/finance-donation-funds.php';
+require __DIR__ . '/routes/finance/finance-expenses.php';
 require __DIR__ . '/routes/finance/finance-fiscalyear.php';
 require __DIR__ . '/routes/finance/finance-fundraisers.php';
 require __DIR__ . '/routes/finance/finance-payments.php';
+require __DIR__ . '/routes/people/address-suggestions.php';
 require __DIR__ . '/routes/people/people-family.php';
 require __DIR__ . '/routes/people/people-families.php';
 require __DIR__ . '/routes/people/people-groups.php';
@@ -59,6 +62,8 @@ require __DIR__ . '/routes/people/people-sign-in-email.php';
 require __DIR__ . '/routes/people/people-properties.php';
 require __DIR__ . '/routes/people/notes.php';
 require __DIR__ . '/routes/people/why-came.php';
+require __DIR__ . '/routes/people/people-important-dates.php';
+require __DIR__ . '/routes/people/people-register.php';
 require __DIR__ . '/routes/people/timeline.php';
 require __DIR__ . '/routes/people/people-attendance.php';
 require __DIR__ . '/routes/portal/portal-calendar.php';
@@ -93,6 +98,7 @@ require __DIR__ . '/routes/geocoder.php';
 require __DIR__ . '/routes/search.php';
 require __DIR__ . '/routes/users/user.php';
 require __DIR__ . '/routes/users/user-current.php';
+require __DIR__ . '/routes/users/user-passkeys.php';
 require __DIR__ . '/routes/users/user-settings.php';
 require __DIR__ . '/routes/map.php';
 

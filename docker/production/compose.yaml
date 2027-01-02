@@ -21,7 +21,10 @@ x-logging: &logging
 
 services:
   db:
-    image: mariadb:11.4.5
+    # Follows the 11.4 line (MariaDB's long-term-support release), so a pull brings
+    # in its patch releases. Back up first and check the data afterwards: see
+    # "Updating the database image" in docker/DOCKERHUB-README.md.
+    image: mariadb:11.4
     restart: unless-stopped
     logging: *logging
     # InnoDB needs longer than Docker's 10 seconds to shut down cleanly.
@@ -54,13 +57,17 @@ services:
       - no-new-privileges:true
 
   web:
-    image: churchcrm/crm:latest-php8-apache
+    # Pinned on purpose: a routine `docker compose pull` must not be a silent
+    # ChurchCRM upgrade (the database migrates on the first request, with no
+    # backup). Change CHURCHCRM_VERSION in .env only after a backup.
+    # Rollback: set the previous version, restore that backup, `docker compose up -d`.
+    image: &churchcrm-image churchcrm/crm:${CHURCHCRM_VERSION:?set CHURCHCRM_VERSION in .env}-php8-apache
     restart: unless-stopped
     logging: *logging
     depends_on:
       db:
         condition: service_healthy
-    environment:
+    environment: &churchcrm-env
       # The entrypoint writes Include/Config.php from these on every start, so
       # a replaced or upgraded container keeps the install and the setup
       # wizard stays closed. Needs a 7.9.0 or later image; older images ignore
@@ -119,6 +126,37 @@ services:
       - no-new-privileges:true
     # Leave the root filesystem writable (no `read_only: true`): the entrypoint
     # writes Include/Config.php on every start.
+
+  # Runs the timed background jobs (reminders, queued email, scheduled tasks)
+  # hourly. Without it they only run when someone loads a page. Same image,
+  # environment and volumes as web, no published port.
+  scheduler:
+    image: *churchcrm-image
+    restart: unless-stopped
+    # Forwards the stop signal, which a shell running as PID 1 ignores.
+    init: true
+    # The image's HEALTHCHECK probes Apache, which this container does not run.
+    healthcheck:
+      disable: true
+    logging: *logging
+    depends_on:
+      web:
+        condition: service_healthy
+    environment: *churchcrm-env
+    volumes:
+      - person-photos:/var/www/html/Images/Person
+      - family-photos:/var/www/html/Images/Family
+      - churchcrm-data:/var/lib/churchcrm
+      - community-plugins:/var/www/html/plugins/community
+      - tax-signatures:/var/www/html/Images/TaxSignatures
+    command:
+      - sh
+      - -c
+      - 'while true; do php /var/www/html/cli/timerjobs.php || true; sleep 3600; done'
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   db-data:

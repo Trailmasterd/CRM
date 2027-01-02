@@ -110,7 +110,8 @@ describe("Deposit editor: what a treasurer does", { defaultCommandTimeout: 30000
             cy.get("#Comment", { timeout: 10000 }).should("have.value", comment);
             cy.get("#Closed").should("be.checked");
             cy.contains(".badge", "Closed");
-            cy.contains("a.btn", "Add Payment").should("not.exist");
+            cy.get("#DepositSlipEditor").contains("a", "Record New Payment").should("not.exist");
+            cy.get("#DepositSlipEditor").contains("a", "Add Existing Payments").should("not.exist");
             cy.get("#paymentsTable tbody .row-select").should("not.exist");
 
             cy.wait('@saveDeposit');
@@ -265,7 +266,7 @@ describe("Deposit editor: what a treasurer does", { defaultCommandTimeout: 30000
         createDeposit(`Add payment ${Date.now()}`).then((id) => {
             cy.visit(`/finance/deposit/${id}`);
             cy.wait("@loadPayments");
-            cy.contains("a.btn", "Add Payment").click();
+            cy.get("#DepositSlipEditor").contains("a", "Record New Payment").click();
             cy.url().should("contain", "/finance/payment/new");
             cy.get("#FamilyName-ts-control").should("exist");
             cy.get(".fund-select").first().select(1);
@@ -293,6 +294,26 @@ describe("Deposit editor: what a treasurer does", { defaultCommandTimeout: 30000
             cy.viewport(1280, 800);
             cy.get("#fundsToggle").should("not.be.visible");
             cy.get("#fundsBody").should("be.visible");
+        });
+    });
+
+    it("escapes HTML in a deposit save error toast instead of rendering it", () => {
+        const payload = '<img src=x onerror="window.__notifyXss=1">Save blocked';
+
+        createDeposit(`Escape toast ${Date.now()}`).then((id) => {
+            cy.intercept("POST", `**/api/deposits/${id}`, {
+                statusCode: 400,
+                body: { message: payload },
+            }).as("saveDeposit");
+
+            cy.visit(`/finance/deposit/${id}`);
+            cy.wait("@loadPayments");
+            cy.get("#saveDeposit").should("be.visible").click();
+
+            cy.wait("@saveDeposit");
+            cy.get("#crm-toasts .toast").should("be.visible").and("contain.text", payload);
+            cy.get("#crm-toasts .toast img").should("not.exist");
+            cy.window().its("__notifyXss").should("be.undefined");
         });
     });
 });

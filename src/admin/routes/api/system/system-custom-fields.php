@@ -80,6 +80,7 @@ function getPersonPropertyOptions(Request $request, Response $response, array $a
     try {
         $properties = PropertyQuery::create()
             ->filterByProClass('p')
+            ->filterByProActive(true)
             ->orderByProName()
             ->find();
 
@@ -116,13 +117,14 @@ function getPersonPropertyOptions(Request $request, Response $response, array $a
  *     @OA\Response(response=403, description="Admin role required"),
  *     @OA\Response(response=404, description="Custom field not found")
  * )
+ * @param array<string, mixed> $args
  */
 function moveCustomField(Request $request, Response $response, array $args): Response
 {
     try {
         $direction = ((array) $request->getParsedBody())['direction'] ?? '';
         if (!in_array($direction, CustomFieldDefinitionService::DIRECTIONS, true)) {
-            return SlimUtils::renderErrorJSON($response, gettext('Direction must be \'up\' or \'down\'.'), [], 400);
+            return SlimUtils::renderErrorJSON($response, gettext("Direction must be 'up' or 'down'."), [], 400);
         }
 
         $service = new CustomFieldDefinitionService();
@@ -155,6 +157,7 @@ function moveCustomField(Request $request, Response $response, array $args): Res
  *     @OA\Response(response=403, description="Admin role required"),
  *     @OA\Response(response=404, description="Custom field not found")
  * )
+ * @param array<string, mixed> $args
  */
 function deleteCustomField(Request $request, Response $response, array $args): Response
 {
@@ -193,6 +196,7 @@ function deleteCustomField(Request $request, Response $response, array $args): R
  *     @OA\Response(response=403, description="Admin role required"),
  *     @OA\Response(response=404, description="Custom field not found")
  * )
+ * @param array<string, mixed> $args
  */
 function repairCustomField(Request $request, Response $response, array $args): Response
 {

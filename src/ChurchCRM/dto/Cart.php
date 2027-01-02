@@ -2,7 +2,6 @@
 
 namespace ChurchCRM\dto;
 
-use ChurchCRM\model\ChurchCRM\Person2group2roleP2g2r;
 use ChurchCRM\model\ChurchCRM\Person2group2roleP2g2rQuery;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\Service\GroupService;
@@ -13,14 +12,14 @@ use Propel\Runtime\Propel;
 
 class Cart
 {
-    private const SESSION_KEY = 'aPeopleCart';
+    private const string SESSION_KEY = 'aPeopleCart';
 
     /**
      * @return int[]
      */
     public static function getPersonIds(): array
     {
-        return array_values(array_map('intval', array_filter($_SESSION[self::SESSION_KEY] ?? [], 'is_numeric')));
+        return array_values(array_map(intval(...), array_filter($_SESSION[self::SESSION_KEY] ?? [], is_numeric(...))));
     }
 
     public static function hasPerson($PersonID): bool
@@ -242,11 +241,12 @@ class Cart
             // All values in $roleByPersonId are guaranteed non-zero by the route.
             foreach ($roleByPersonId as $personId => $roleId) {
                 $person = PersonQuery::create()->findOneById((int) $personId);
-                if ($person === null || $person->getFamId() !== 0) {
+                if ($person === null || $person->getFamId() !== null) {
                     // Skip missing or already-in-a-family persons (fixes B3)
                     continue;
                 }
                 $person->setFamId($familyId)->setFmrId((int) $roleId)->save($con);
+                PersonQuery::create()->filterById($person->getId())->update(['IsGuardian' => false], $con);
                 $assigned++;
             }
             if ($ownTransaction) {
@@ -294,8 +294,8 @@ class Cart
      */
     public static function getEmailRecipients(): array
     {
-        $cartIds = array_values(array_filter(self::getPersonIds(), fn ($id) => $id > 0));
-        if (empty($cartIds)) {
+        $cartIds = array_values(array_filter(self::getPersonIds(), fn (int $id): bool => $id > 0));
+        if ($cartIds === []) {
             return [];
         }
 
@@ -305,7 +305,7 @@ class Cart
         $recipients = [];
         $emailsSeen = [];
         // No per_fam_ID filter here: the cart may intentionally contain persons
-        // with per_fam_ID=0 (unassigned). We email whoever is in the cart.
+        // with per_fam_ID=NULL (unassigned). We email whoever is in the cart.
         foreach (PersonQuery::create()->filterByActive()
             ->filterById($cartIds)
             ->filterByEmail('', Criteria::NOT_EQUAL)

@@ -5,8 +5,10 @@ namespace ChurchCRM\Utils;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\Logging\PostHogLogHandler;
+use ChurchCRM\Service\UpgradeService;
 use Monolog\Formatter\LineFormatter;
 use Monolog\Handler\RotatingFileHandler;
+use Monolog\Handler\StreamHandler;
 use Monolog\Level;
 use Monolog\Logger;
 use Monolog\LogRecord;
@@ -47,7 +49,7 @@ class LoggerUtils
         try {
             $level = SystemConfig::getValue('sLogLevel');
             return Level::tryFrom(intval($level)) ?? Level::Info;
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             // Config not initialized (e.g., during setup) - use INFO level
             return Level::Info;
         }
@@ -82,6 +84,27 @@ class LoggerUtils
         return $formatter;
     }
 
+    /**
+     * In the official Docker images the log files live inside the container layer, where
+     * `docker compose logs` cannot see them and a replaced container loses them. So in a
+     * container each logger also writes to stderr, which Docker collects. The files stay:
+     * the System Logs page reads them. Outside a container nothing changes.
+     */
+    private static function pushContainerStreamHandler(Logger $logger, int $level): void
+    {
+        if (!UpgradeService::isContainerInstall()) {
+            return;
+        }
+
+        try {
+            $handler = new StreamHandler('php://stderr', $level);
+            $handler->setFormatter(self::createFormatter());
+            $logger->pushHandler($handler);
+        } catch (\Throwable $e) {
+            error_log('Failed to initialize container log stream: ' . $e->getMessage());
+        }
+    }
+
     public static function buildLogFilePath(string $type): string
     {
         try {
@@ -89,7 +112,7 @@ class LoggerUtils
             if ($docRoot && is_dir($docRoot . '/logs') && is_writable($docRoot . '/logs')) {
                 return $docRoot . '/logs/' . date('Y-m-d') . '-' . $type . '.log';
             }
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             // Config not initialized or logs directory not accessible
         }
         
@@ -110,7 +133,7 @@ class LoggerUtils
             if ($docRoot && is_dir($docRoot . '/logs') && is_writable($docRoot . '/logs')) {
                 return $docRoot . '/logs/' . $type . '.log';
             }
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             // Config not initialized or logs directory not accessible
         }
         
@@ -131,6 +154,7 @@ class LoggerUtils
                 
                 
                 $slimLogger->pushHandler($handler);
+                self::pushContainerStreamHandler($slimLogger, self::getLogLevel()->value);
             } catch (\Throwable $e) {
                 // Fallback to error_log if file handler fails during initialization
                 error_log('Failed to initialize Slim logger: ' . $e->getMessage());
@@ -166,6 +190,7 @@ class LoggerUtils
                 
                 
                 self::$appLogger->pushHandler(self::$appLogHandler);
+                self::pushContainerStreamHandler(self::$appLogger, $level);
             } catch (\Throwable $e) {
                 // Fallback to error_log if file handler fails during initialization
                 error_log('Failed to initialize app logger: ' . $e->getMessage());
@@ -228,6 +253,7 @@ class LoggerUtils
                 
                 
                 self::$authLogger->pushHandler(self::$authLogHandler);
+                self::pushContainerStreamHandler(self::$authLogger, self::getLogLevelValue());
             } catch (\Throwable $e) {
                 // Fallback to error_log if file handler fails during initialization
                 error_log('Failed to initialize auth logger: ' . $e->getMessage());
@@ -282,6 +308,7 @@ class LoggerUtils
                 
                 
                 self::$cspLogger->pushHandler($handler);
+                self::pushContainerStreamHandler(self::$cspLogger, self::getLogLevel()->value);
             } catch (\Throwable $e) {
                 // Fallback to error_log if file handler fails during initialization
                 error_log('Failed to initialize CSP logger: ' . $e->getMessage());

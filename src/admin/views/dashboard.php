@@ -123,8 +123,12 @@ $healthStatus = $integrityPassed && !$hasOrphanedFiles && !$adminService->hasCri
                 <?php 
                 $warningLinks = [];
                 foreach ($systemWarnings as $warning) {
-                    $warningLinks[] = '<a href="' . InputUtils::escapeAttribute($warning['link']) . '" class="alert-link">' . InputUtils::escapeHTML($warning['title']) . '</a>'
+                    $item = '<a href="' . InputUtils::escapeAttribute($warning['link']) . '" class="alert-link">' . InputUtils::escapeHTML($warning['title']) . '</a>'
                         . ($warning['severity'] === 'warning' ? ': ' . InputUtils::escapeHTML($warning['desc']) : '');
+                    if (is_string($warning['id'] ?? null) && $warning['id'] !== '') {
+                        $item = '<span id="' . InputUtils::escapeAttribute($warning['id']) . '">' . $item . '</span>';
+                    }
+                    $warningLinks[] = $item;
                 }
                 echo implode(' · ', $warningLinks);
                 ?>
@@ -206,7 +210,7 @@ $counts = [
     [gettext('Locked'), $userStats['locked'], '/admin/system/users', 'fa-lock', 'bg-warning'],
     [gettext('2FA Enabled'), $userStats['twoFactor'], '/admin/system/users', 'fa-shield-halved', 'bg-success'],
 ];
-$address = implode(', ', array_filter(array_map([SystemConfig::class, 'getValue'], ['sChurchAddress', 'sChurchCity', 'sChurchState', 'sChurchZip'])));
+$address = implode(', ', array_filter(array_map(SystemConfig::getValue(...), ['sChurchAddress', 'sChurchCity', 'sChurchState', 'sChurchZip'])));
 $today = DateTimeUtils::getToday();
 // title => [edit path, [label => value]]
 $summaries = [
@@ -226,8 +230,10 @@ $summaries = [
 // [label, path, icon, description]
 $taskGroups = [
     gettext('Database') => [
-        [gettext('Back Up Database'), '/admin/system/backup', 'fa-download', ''],
-        [gettext('Restore Database'), '/admin/system/restore', 'fa-upload text-warning', gettext('Restore from a backup file. Erases existing data.')],
+        ...(AuthenticationManager::getCurrentUser()->isBackupRestoreEnabled() ? [
+            [gettext('Back Up Database'), '/admin/system/backup', 'fa-download', ''],
+            [gettext('Restore Database'), '/admin/system/restore', 'fa-upload text-warning', gettext('Restore from a backup file. Erases existing data.')],
+        ] : []),
         [gettext('Reset Database'), '/admin/system/reset', 'fa-triangle-exclamation text-danger', gettext('Clear all data and start fresh. Cannot be undone.')],
     ],
     gettext('Troubleshooting') => [

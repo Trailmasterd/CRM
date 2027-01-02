@@ -23,19 +23,6 @@ class KioskAssignment extends BaseKioskAssignment
         return parent::setEventId((int) $v === 0 ? null : $v);
     }
 
-    private function getActiveEvent(): ?Event
-    {
-        if ($this->getAssignmentType() == KioskAssignmentTypes::EVENTATTENDANCEKIOSK) {
-            return EventQuery::create()
-            ->filterByStart('now', Criteria::LESS_EQUAL)
-            ->filterByEnd('now', Criteria::GREATER_EQUAL)
-            ->filterById($this->getEventId())
-            ->findOne();
-        } else {
-            throw new \Exception('This kiosk does not support group attendance');
-        }
-    }
-
     public function getActiveGroupMembers()
     {
         if ($this->getAssignmentType() == KioskAssignmentTypes::EVENTATTENDANCEKIOSK) {
@@ -74,9 +61,8 @@ class KioskAssignment extends BaseKioskAssignment
                 ->orderByLastName()
                 ->orderByFirstName()
                 ->find();
-        } else {
-            throw new \Exception('This kiosk does not support group attendance');
         }
+        throw new \Exception('This kiosk does not support group attendance');
     }
 
     /**
@@ -108,7 +94,7 @@ class KioskAssignment extends BaseKioskAssignment
                     ->select(['PersonId'])
                     ->find()
                     ->toArray();
-                $groupMemberIds = array_merge($groupMemberIds, array_map('intval', $memberIds));
+                $groupMemberIds = array_merge($groupMemberIds, array_map(intval(...), $memberIds));
             }
             $groupMemberIds = array_unique($groupMemberIds);
         }
@@ -121,7 +107,7 @@ class KioskAssignment extends BaseKioskAssignment
             ->filterByCheckinDate(null, Criteria::NOT_EQUAL)
             ->joinWithPerson();
 
-        if (!empty($groupMemberIds)) {
+        if ($groupMemberIds !== []) {
             $query->filterByPersonId($groupMemberIds, Criteria::NOT_IN);
         }
 

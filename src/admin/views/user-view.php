@@ -1,5 +1,6 @@
 <?php
 
+use ChurchCRM\Authentication\SignInThrottle;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\model\ChurchCRM\Family;
 use ChurchCRM\model\ChurchCRM\Person;
@@ -40,7 +41,7 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
     <i class="fa-solid fa-user-slash me-2 flex-shrink-0 fs-3"></i>
     <div>
         <strong><?= InputUtils::escapeHTML($signInBlockedLabel) ?></strong>
-        <div class="small"><?= gettext('Sign-in, sessions and the API key are blocked until this is resolved on the linked person\'s record.') ?></div>
+        <div class="small"><?= gettext("Sign-in, sessions and the API key are blocked until this is resolved on the linked person's record.") ?></div>
     </div>
 </div>
 <?php endif; ?>
@@ -50,7 +51,7 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
     <div>
         <strong><?= gettext('Account Locked') ?></strong>
         <div class="small"><?= gettext('This account is locked because of too many failed login attempts.') ?></div>
-        <div class="small" data-cy="lockout-minutes-left"><?= sprintf(gettext('Minutes until it unlocks by itself: %d'), \ChurchCRM\Authentication\SignInThrottle::minutesUntilUnlock($user)) ?></div>
+        <div class="small" data-cy="lockout-minutes-left"><?= sprintf(gettext('Minutes until it unlocks by itself: %d'), SignInThrottle::minutesUntilUnlock($user)) ?></div>
     </div>
 </div>
 <?php endif; ?>
@@ -66,13 +67,15 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
 
 <?php if ($canAdminister): ?>
 <div class="d-flex flex-wrap gap-2 mb-3" data-cy="user-admin-actions">
+    <?php if ($canEdit): ?>
     <a class="btn btn-primary" href="<?= SystemURLs::getRootPath() ?>/admin/system/users/<?= $viewedUserId ?>/edit">
         <i class="fa-solid fa-pencil me-2" aria-hidden="true"></i><?= gettext('Edit User') ?>
     </a>
     <a class="btn btn-outline-primary" href="<?= SystemURLs::getRootPath() ?>/admin/system/user/<?= $viewedUserId ?>/changePassword">
         <i class="fa-solid fa-key me-2" aria-hidden="true"></i><?= gettext('Change Password') ?>
     </a>
-    <?php if ($canResetPassword): ?>
+    <?php endif; ?>
+    <?php if ($canEdit && $canResetPassword): ?>
         <button type="button" class="btn btn-outline-secondary js-reset-user-password" data-user_id="<?= $viewedUserId ?>" data-user_name="<?= InputUtils::escapeAttribute($user->getFullName()) ?>">
             <?= gettext('Reset Password via Email') ?>
         </button>
@@ -82,7 +85,7 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
             <?= gettext('Reset Failed Logins') ?>
         </button>
     <?php endif; ?>
-    <?php if ($user->is2FactorAuthEnabled()): ?>
+    <?php if ($canEdit && $user->is2FactorAuthEnabled()): ?>
         <button type="button" class="btn btn-outline-warning js-disable-2fa" data-user_id="<?= $viewedUserId ?>" data-user_name="<?= InputUtils::escapeAttribute($user->getFullName()) ?>">
             <?= gettext('Disable 2FA') ?>
         </button>
@@ -118,8 +121,33 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
             </div>
             <div class="card-body">
                 <dl class="row">
-                    <dt class="col-sm-4"><?= gettext('Access level') ?></dt>
-                    <dd class="col-sm-8" data-cy="user-access-level"><?= $user->isAdmin() ? gettext('Administrator') : gettext('Custom') ?></dd>
+                    <dt class="col-sm-4"><?= gettext('Roles') ?></dt>
+                    <dd class="col-sm-8 text-break" data-cy="user-roles">
+                        <?php if ($user->getIsOwner()): ?>
+                            <span class="badge bg-primary text-white me-1"><i class="fa-solid fa-crown me-1"></i><?= gettext('Owner') ?></span>
+                        <?php elseif ($roles === [] && !$reliesOnLegacyPermissions): ?>
+                            <?= gettext('View only') ?>
+                        <?php else: ?>
+                            <ul class="list-unstyled mb-0">
+                                <?php foreach ($roles as $key => $role): ?>
+                                    <li class="mb-2">
+                                        <?= InputUtils::escapeHTML($role['disabled'] ? sprintf(gettext('%s (disabled)'), $role['name']) : $role['name']) ?>
+                                        <div class="small text-body-secondary" data-cy="role-assignment">
+                                            <?php $grant = $roleAssignments[$key] ?? null; ?>
+                                            <?= InputUtils::escapeHTML(match (true) {
+                                                $grant === null => gettext('Assignment details unavailable'),
+                                                $grant['time'] === null => sprintf(gettext('Assigned by %s'), $grant['actor']),
+                                                default => sprintf(gettext('Assigned by %1$s on %2$s'), $grant['actor'], $grant['time']),
+                                            }) ?>
+                                        </div>
+                                    </li>
+                                <?php endforeach; ?>
+                                <?php if ($reliesOnLegacyPermissions): ?>
+                                    <li><?= gettext('Legacy permissions') ?></li>
+                                <?php endif; ?>
+                            </ul>
+                        <?php endif; ?>
+                    </dd>
                 </dl>
                 <?php foreach ($permissionGroups as $permissionGroup): ?>
                     <div class="border rounded mb-3">
@@ -134,6 +162,8 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
                                         <span class="badge bg-success-lt text-success"><?= gettext('Yes') ?></span>
                                     <?php else: ?>
                                         <span class="badge bg-secondary-lt text-secondary"><?= gettext('No') ?></span>
+                                    <?php endif; ?>
+                                    <?php if ($permission['reason'] !== null): ?>
                                         <span class="small text-body-secondary ms-1" data-cy="permission-reason"><?= InputUtils::escapeHTML($permission['reason']) ?></span>
                                     <?php endif; ?>
                                 </div>
@@ -145,6 +175,31 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
         </div>
     </div>
 </div>
+
+<?php if ($canAdminister && (!empty($staffPasskeysEnabled) || !empty($staffPasskeys))): ?>
+<div class="card mb-3" id="admin-staff-passkeys" data-csrf-token="<?= InputUtils::escapeAttribute($csrfToken) ?>" data-cy="admin-staff-passkeys">
+    <div class="card-header">
+        <h3 class="card-title mb-0"><?= gettext('Passkeys') ?></h3>
+    </div>
+    <div class="card-body">
+        <?php if ($staffPasskeys === []): ?>
+            <p class="text-secondary mb-0" id="admin-staff-passkeys-empty"><?= gettext('No passkeys yet.') ?></p>
+        <?php else: ?>
+            <ul class="list-group">
+                <?php foreach ($staffPasskeys as $passkey): ?>
+                    <li class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2" data-staff-passkey-row>
+                        <span>
+                            <span class="fw-semibold"><?= InputUtils::escapeHTML($passkey['label'] !== '' ? $passkey['label'] : gettext('Passkey')) ?></span>
+                            <span class="text-secondary small d-block"><?= InputUtils::escapeHTML($passkey['addedAt']) ?></span>
+                        </span>
+                        <button type="button" class="btn btn-outline-danger btn-sm js-remove-staff-passkey" data-user_id="<?= $viewedUserId ?>" data-passkey_id="<?= (int) $passkey['id'] ?>" data-cy="admin-staff-passkey-remove"><?= gettext('Remove') ?></button>
+                    </li>
+                <?php endforeach; ?>
+            </ul>
+        <?php endif; ?>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php if ($loginAsPersonHistory !== null && $canAdminister): ?>
     <?php include SystemURLs::getDocumentRoot() . '/people/views/partials/login-as-person-history.php'; ?>

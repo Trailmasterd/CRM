@@ -6,6 +6,9 @@ use ChurchCRM\dto\Photo;
 use ChurchCRM\Exceptions\PhotoSizeException;
 use ChurchCRM\Exceptions\PersonDeletionBlockedException;
 use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\model\ChurchCRM\FamilyCustomQuery;
+use ChurchCRM\model\ChurchCRM\NoteQuery;
+use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\Utils\LoggerUtils;
 use ChurchCRM\model\ChurchCRM\Family;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
@@ -329,26 +332,47 @@ $app->group('/family/{familyId:[0-9]+}', function (RouteCollectorProxy $group): 
     /**
      * @OA\Get(
      *     path="/family/{familyId}/geolocation",
-     *     summary="Get geolocation and driving distance from church for a family",
+     *     summary="Get geolocation and straight-line distance from church for a family",
+     *     description="distance is straight-line, in the sDistanceUnit unit, and null when either location is unknown. duration is always null.",
      *     tags={"Families"},
      *     security={{"ApiKeyAuth":{}}},
      *     @OA\Parameter(name="familyId", in="path", required=true, @OA\Schema(type="integer")),
-     *     @OA\Response(response=200, description="Latitude, longitude, and driving distance info from church address")
+     *     @OA\Response(response=200, description="Latitude, longitude, distance and duration"),
+     *     @OA\Response(response=403, description="Access denied")
      * )
      */
     $group->get('/geolocation', function (Request $request, Response $response, array $args): Response {
         /** @var Family $family */
         $family = $request->getAttribute('family');
 
-        $familyAddress = $family->getAddress();
-        $familyLatLong = GeoUtils::getLatLong($familyAddress, null, null, null, $family->getCountry());
-        $familyDrivingInfo = GeoUtils::drivingDistanceMatrix(
-            $familyAddress,
-            ChurchMetaData::getChurchAddress()
-        );
-        $geoLocationInfo = array_merge($familyDrivingInfo, $familyLatLong);
+        if (!AuthenticationManager::getCurrentUser()->canReadFamily((int) $family->getId())) {
+            return SlimUtils::renderErrorJSON($response, gettext('Access Denied'), [], 403);
+        }
 
-        return SlimUtils::renderJSON($response, $geoLocationInfo);
+        $lat = (float) $family->getLatitude();
+        $lng = (float) $family->getLongitude();
+        $familyAddress = $family->getAddress();
+        if (!$family->hasLatitudeAndLongitude() && $familyAddress !== '') {
+            $coordinates = GeoUtils::getLatLong($familyAddress, null, null, null, $family->getCountry());
+            $lat = $coordinates['Latitude'];
+            $lng = $coordinates['Longitude'];
+        }
+
+        $churchLat = (float) SystemConfig::getValue('iChurchLatitude');
+        $churchLng = (float) SystemConfig::getValue('iChurchLongitude');
+        if ($lat && $lng && !ChurchMetaData::hasChurchLocation()) {
+            $coordinates = GeoUtils::getLatLong(ChurchMetaData::getChurchFullAddress(), null, null, null, ChurchMetaData::getChurchCountry());
+            $churchLat = $coordinates['Latitude'];
+            $churchLng = $coordinates['Longitude'];
+        }
+        $known = $lat && $lng && ($churchLat || $churchLng);
+
+        return SlimUtils::renderJSON($response, [
+            'Latitude' => $lat,
+            'Longitude' => $lng,
+            'distance' => $known ? GeoUtils::latLonDistance($churchLat, $churchLng, $lat, $lng) : null,
+            'duration' => null,
+        ]);
     });
 
     /**
@@ -516,7 +540,7 @@ $app->group('/family/{familyId:[0-9]+}', function (RouteCollectorProxy $group): 
             try {
                 $invited = $family->sendVerifyEmail();
             } catch (\Throwable $e) {
-                LoggerUtils::getAppLogger()->warning('Approved family ' . $family->getId() . ' but the portal invitation was not sent: ' . $e->getMessage());
+                LoggerUtils::getAppLogger()->warning('Family approved but the portal invitation was not sent', ['familyId' => $family->getId(), 'exception' => $e]);
             }
         }
 
@@ -589,7 +613,7 @@ $app->group('/family/{familyId:[0-9]+}', function (RouteCollectorProxy $group): 
         $con = Propel::getWriteConnection(FamilyTableMap::DATABASE_NAME);
         $familyPhoto = $family->getPhoto();
         $memberPhotos = [];
-        $memberIds = $deleteMembers ? array_map('intval', PersonQuery::create()->filterByFamId($familyId)->select(['Id'])->find($con)->toArray()) : [];
+        $memberIds = $deleteMembers ? array_map(intval(...), PersonQuery::create()->filterByFamId($familyId)->select(['Id'])->find($con)->toArray()) : [];
         try {
             $con->transaction(function () use ($family, $familyId, $deleteMembers, $memberIds, $con, &$memberPhotos): void {
                 // Acquire the same lock as family-note writers before the first
@@ -600,14 +624,19 @@ $app->group('/family/{familyId:[0-9]+}', function (RouteCollectorProxy $group): 
                 // their notes have no family and take no family-row lock. The
                 // acting person is locked in the same ascending order: the
                 // deletion guard records released giving in finance history.
-                $membersToDelete = [];
                 if ($deleteMembers) {
-                    $membersToDelete = PersonDeletionService::lockFamilyMembers((int) $familyId, $memberIds, [FinanceAuditService::currentActorId()], $con);
+                    $members = PersonDeletionService::lockFamilyMembers((int) $familyId, $memberIds, [FinanceAuditService::currentActorId()], $con);
+                } else {
+                    $members = PersonQuery::create()
+                        ->filterByFamId($familyId)
+                        ->orderById()
+                        ->lockForUpdate()
+                        ->find($con);
                 }
                 PersonDeletionService::assertFamilyNotesCanBeDeleted((int) $familyId, $con);
 
                 // Never delete a family that has pledges or payments — it would orphan or distort church finance records.
-                $financeCount = \ChurchCRM\model\ChurchCRM\PledgeQuery::create()
+                $financeCount = PledgeQuery::create()
                     ->filterByFamId($familyId)
                     ->count($con);
                 if ($financeCount > 0) {
@@ -617,36 +646,38 @@ $app->group('/family/{familyId:[0-9]+}', function (RouteCollectorProxy $group): 
                 }
 
                 if ($deleteMembers) {
-                    foreach ($membersToDelete as $member) {
+                    foreach ($members as $member) {
                         PersonDeletionService::assertCanDelete($member, $con);
                     }
                 }
 
                 // Delete associated notes
-                \ChurchCRM\model\ChurchCRM\NoteQuery::create()
+                NoteQuery::create()
                     ->filterByFamId($familyId)
                     ->delete($con);
 
                 PropertyService::deleteAssignments(PropertyService::CLASS_FAMILY, $familyId, $con);
 
                 if ($deleteMembers) {
-                    foreach ($membersToDelete as $member) {
+                    foreach ($members as $member) {
                         $memberPhotos[] = $member->getPhoto();
                     }
-                    $membersToDelete->delete($con);
+                    $members->delete($con);
                 } else {
                     // Unlink members from the family
-                    $members = \ChurchCRM\model\ChurchCRM\PersonQuery::create()
-                        ->filterByFamId($familyId)
-                        ->find($con);
+                    $unlinkedIds = [];
                     foreach ($members as $member) {
-                        $member->setFamId(0);
+                        $unlinkedIds[] = (int) $member->getId();
+                        $member->setFamId(null);
                         $member->save($con);
+                    }
+                    if ($unlinkedIds !== []) {
+                        PersonQuery::create()->filterById($unlinkedIds)->update(['IsGuardian' => false], $con);
                     }
                 }
 
                 // Remove custom field data via ORM
-                \ChurchCRM\model\ChurchCRM\FamilyCustomQuery::create()
+                FamilyCustomQuery::create()
                     ->filterByFamId($familyId)
                     ->delete($con);
 

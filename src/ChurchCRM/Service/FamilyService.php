@@ -4,17 +4,23 @@ namespace ChurchCRM\Service;
 
 use ChurchCRM\data\Countries;
 use ChurchCRM\data\States;
+use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\model\ChurchCRM\Family;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\Map\FamilyTableMap;
 use ChurchCRM\model\ChurchCRM\Person;
+use ChurchCRM\model\ChurchCRM\ConfigQuery;
+use ChurchCRM\model\ChurchCRM\Map\ConfigTableMap;
 use ChurchCRM\model\ChurchCRM\PersonCustom;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\User;
+use ChurchCRM\Service\Geocoding\GeocoderChain;
+use ChurchCRM\Utils\AfterResponse;
 use ChurchCRM\Utils\GeoUtils;
 use ChurchCRM\Utils\InputUtils;
 use ChurchCRM\Utils\LoggerUtils;
+use ChurchCRM\Utils\SurnameUtils;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Connection\ConnectionInterface;
 use Propel\Runtime\Propel;
@@ -73,8 +79,6 @@ class FamilyService
      *
      * "Missing coordinates" means latitude IS NULL or equals 0.
      * Families without an Address1 are excluded because they cannot be geocoded.
-     *
-     * @return FamilyQuery
      */
     private function buildMissingCoordinatesQuery(): FamilyQuery
     {
@@ -94,8 +98,6 @@ class FamilyService
 
     /**
      * Get count of active families that are missing usable coordinate data.
-     *
-     * @return int
      */
     public function getMissingCoordinatesCount(): int
     {
@@ -141,7 +143,8 @@ class FamilyService
      *   'no_result'          — Nominatim returned no usable coordinates (address
      *                          exists but could not be matched, or API was unreachable)
      *   'unavailable'        — no geocoding provider could answer (timeout, rate limit,
-     *                          5xx); the family stays retryable
+     *                          5xx, geocoding turned off), or the record changed during
+     *                          the lookup; the family stays retryable
      *   'error'              — an unexpected exception was thrown
      *
      * A definitive answer (coordinates, no match, incomplete address) is stored on the record, so a
@@ -160,6 +163,10 @@ class FamilyService
             return ['success' => true, 'reason' => null];
         }
 
+        if (trim(SystemConfig::getValue(GeocoderChain::CONFIG_KEY)) === '') {
+            return ['success' => false, 'reason' => 'unavailable'];
+        }
+
         // Incomplete address: street present but no city, state, or ZIP at all.
         // Nominatim structured queries require at least one of those to succeed.
         $city  = trim($family->getCity() ?? '');
@@ -167,11 +174,11 @@ class FamilyService
         $zip   = trim($family->getZip() ?? '');
         if ($city === '' && $state === '' && $zip === '') {
             $this->logger->warning(
-                'geocodeWithReason: incomplete address (no city/state/zip) for family ' . $family->getId()
+                'geocodeWithReason: incomplete address (no city/state/zip)',
+                ['familyId' => $family->getId()]
             );
-            $family->recordGeocode(null);
-            $family->saveWithoutUpdateNote();
-            return ['success' => false, 'reason' => 'incomplete_address'];
+            $stored = $family->storeGeocodeIfUnchanged(null);
+            return ['success' => false, 'reason' => $stored ? 'incomplete_address' : 'unavailable'];
         }
 
         try {
@@ -182,7 +189,8 @@ class FamilyService
             $outcome = GeoUtils::lookup($street, $city, $state, $zip, $country);
             if ($outcome->isUnavailable()) {
                 $this->logger->warning(
-                    'geocodeWithReason: geocoding unavailable for family ' . $family->getId()
+                    'geocodeWithReason: geocoding unavailable',
+                    ['familyId' => $family->getId()]
                 );
                 return ['success' => false, 'reason' => 'unavailable'];
             }
@@ -193,15 +201,18 @@ class FamilyService
 
             if ($lat === 0.0 && $lng === 0.0) {
                 $this->logger->warning(
-                    'geocodeWithReason: no result from any geocoding provider for family ' . $family->getId()
+                    'geocodeWithReason: no result from any geocoding provider',
+                    ['familyId' => $family->getId()]
                 );
-                $family->recordGeocode(null);
-                $family->saveWithoutUpdateNote();
-                return ['success' => false, 'reason' => 'no_result'];
+                $stored = $family->storeGeocodeIfUnchanged(null);
+                return ['success' => false, 'reason' => $stored ? 'no_result' : 'unavailable'];
             }
 
-            $family->recordGeocode(['Latitude' => $lat, 'Longitude' => $lng]);
-            $family->saveWithoutUpdateNote();
+            if (!$family->storeGeocodeIfUnchanged(['Latitude' => $lat, 'Longitude' => $lng])) {
+                $this->logger->info('geocodeWithReason: address changed during the lookup, answer dropped for family ' . $family->getId());
+                return ['success' => false, 'reason' => 'unavailable'];
+            }
+            (new AddressSuggestionService())->record($family, $outcome->result);
 
             $this->logger->info(
                 'geocodeWithReason: geocoded family ' . $family->getId() . ' -> ' . $lat . ', ' . $lng
@@ -209,7 +220,8 @@ class FamilyService
             return ['success' => true, 'reason' => null];
         } catch (\Throwable $e) {
             $this->logger->warning(
-                'geocodeWithReason: exception for family ' . $family->getId() . ': ' . $e->getMessage()
+                'geocodeWithReason: exception',
+                ['familyId' => $family->getId(), 'exception' => $e]
             );
             return ['success' => false, 'reason' => 'error'];
         }
@@ -233,7 +245,8 @@ class FamilyService
      *   remaining: int,
      *   remainingNotFound: int,
      *   failures: list<array{id:int,name:string,address:string,editUrl:string,reason:string}>,
-     *   failuresTruncated: bool
+     *   failuresTruncated: bool,
+     *   addressSuggestions: int
      * }
      */
     public function geocodeAllMissingFamilies(int $skip = 0): array
@@ -331,6 +344,7 @@ class FamilyService
             'remainingNotFound' => $this->getGeocodeStatusCounts()['not_found'],
             'failures'          => $failures,
             'failuresTruncated' => $failed > count($failures),
+            'addressSuggestions' => count((new AddressSuggestionService())->pending()),
         ];
     }
 
@@ -351,7 +365,7 @@ class FamilyService
      *
      * The model's postInsert hook fires FAMILY_CREATED events automatically.
      *
-     * @param array                    $fields Associative array of POST field names => values
+     * @param array<string, mixed>     $fields Associative array of POST field names => values
      * @param int                      $userId ID of the user performing the action
      * @param ConnectionInterface|null $con    Optional Propel connection (participate in caller transaction)
      * @return Family                          The newly persisted Family
@@ -430,7 +444,7 @@ class FamilyService
             $family
                 ->setDirectoryHideAddress($hidden['address'])
                 ->setDirectoryHideHomePhone($hidden['homePhone'])
-                ->setName($person->getLastName())
+                ->setName(SurnameUtils::familyName((string) $person->getLastName()))
                 ->setAddress1($person->getAddress1())
                 ->setAddress2($person->getAddress2())
                 ->setCity($person->getCity())
@@ -599,9 +613,10 @@ class FamilyService
                 $isNew ? 0 : (int) ($family->getEnvelope() ?? 0),
             ))
             ->setWeddingdate($fields['weddingDate'])
-            ->setLatitude($fields['latitude'])
-            ->setLongitude($fields['longitude'])
             ->setExternalId($fields['externalId'] !== '' ? $fields['externalId'] : null);
+        if (empty($fields['keepCoordinates'])) {
+            $family->setLatitude($fields['latitude'])->setLongitude($fields['longitude']);
+        }
 
         $envelope = (int) $family->getEnvelope();
         $lockEnvelope = $editor->isFinanceEnabled()
@@ -664,10 +679,6 @@ class FamilyService
             $family->reload();
         }
 
-        if ($addressChanged && empty($family->getLatitude())) {
-            $this->autoGeocodeFamily($family);
-        }
-
         $familyId = (int) $family->getId();
         $customFieldService = new CustomFieldService();
         $familyMessage = null;
@@ -694,7 +705,8 @@ class FamilyService
                     ->setBirthMonth((int) $member['birthMonth'])
                     ->setBirthYear(self::fourDigitYear($member['birthYear']))
                     ->setClsId((int) $member['classificationId'])
-                    ->setGradeId($member['gradeId']);
+                    ->setGradeId($member['gradeId'])
+                    ->setIsGuardian(!empty($member['isGuardian']));
                 $person->save();
                 $person->reload();
                 (new PersonCustom())->setPerId($person->getId())->save();
@@ -708,6 +720,11 @@ class FamilyService
                 }
                 $person = $existing[(int) $member['personId']];
                 $wasActiveMember = $familyStatus->isActiveMember($person);
+                $isGuardian = !empty($member['isGuardian']);
+                $isGuardianOriginal = array_key_exists('isGuardianOriginal', $member) && $member['isGuardianOriginal'] !== null
+                    ? (bool) $member['isGuardianOriginal']
+                    : (bool) $person->getIsGuardian();
+                $guardianChanged = $isGuardian !== $isGuardianOriginal;
                 $person
                     ->setFirstName($member['firstName'])
                     ->setMiddleName($member['middleName'])
@@ -723,6 +740,31 @@ class FamilyService
                     ->setDateLastEdited(date('YmdHis'))
                     ->setEditedBy($editor->getId());
                 $person->save();
+                if ($guardianChanged) {
+                    $guardianCon = Propel::getWriteConnection(FamilyTableMap::DATABASE_NAME);
+                    $guardianCon->beginTransaction();
+                    try {
+                        PersonDeletionService::lockFamily($familyId, $guardianCon);
+                        $locked = PersonQuery::create()
+                            ->filterById($person->getId())
+                            ->lockForUpdate()
+                            ->select(['Id', 'FamId'])
+                            ->findOne($guardianCon);
+                        if ($locked !== null && (int) $locked['FamId'] === $familyId) {
+                            PersonQuery::create()
+                                ->filterById($person->getId())
+                                ->filterByFamId($familyId)
+                                ->update(['IsGuardian' => $isGuardian], $guardianCon);
+                            $person->setIsGuardian($isGuardian);
+                        }
+                        $guardianCon->commit();
+                    } catch (\Throwable $e) {
+                        if ($guardianCon->inTransaction()) {
+                            $guardianCon->rollBack();
+                        }
+                        throw $e;
+                    }
+                }
                 $changedMembers[] = [$person, $wasActiveMember];
             }
 
@@ -737,7 +779,23 @@ class FamilyService
         }
 
         $family = FamilyQuery::create()->findPk($familyId);
-        $family->updateLanLng();
+
+        // Geocoding asks a live service and can take seconds, so the save does
+        // not wait for it: the lookup runs after the response is sent (#14031).
+        // The family map's bulk geocode fills in anything it misses.
+        AfterResponse::defer(static function () use ($familyId, $addressChanged): void {
+            // An administrator may have changed the geocoding service since this request loaded its settings.
+            ConfigTableMap::clearInstancePool();
+            SystemConfig::init(ConfigQuery::create()->find());
+            $deferredFamily = FamilyQuery::create()->findPk($familyId);
+            if ($deferredFamily === null) {
+                return;
+            }
+            if ($addressChanged && empty($deferredFamily->getLatitude())) {
+                (new FamilyService())->autoGeocodeFamily($deferredFamily);
+            }
+            $deferredFamily->updateLanLng();
+        });
 
         // No visible family custom fields means no values and nothing to lock or write, as before.
         if ($customValues !== []) {

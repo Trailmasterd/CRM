@@ -42,6 +42,11 @@ $canSendEmail = AuthenticationManager::getCurrentUser()->isEmailEnabled() && Sys
 <div id="person-deactivated" class="alert alert-warning d-none">
     <strong><?= gettext("This Person is Inactive") ?> </strong>
 </div>
+<?php
+if (!empty($addressSuggestion)) {
+    require __DIR__ . '/partials/address-suggestion-banner.php';
+}
+?>
 
 <?php
 $genderClass = "fa-question";
@@ -148,13 +153,13 @@ if ($person->isMale()) {
                         <button class="btn btn-sm btn-ghost-secondary py-0 px-1 copy-email-btn" type="button" data-email="<?= InputUtils::escapeAttribute($per_WorkEmail) ?>" title="<?= gettext('Copy to clipboard') ?>"><i class="fa-solid fa-copy"></i></button>
                     </span>
                     <?php endif; ?>
-                    <?php if (strlen($per_Facebook) > 0) : ?>
+                    <?php if ($per_Facebook !== '') : ?>
                     <a href="https://www.facebook.com/<?= InputUtils::escapeAttribute($per_Facebook) ?>" target="_blank" rel="noopener noreferrer" class="text-nowrap"><i class="fa-brands fa-facebook me-1"></i><?= InputUtils::escapeHTML($per_Facebook) ?></a>
                     <?php endif; ?>
-                    <?php if (strlen($per_Twitter) > 0) : ?>
+                    <?php if ($per_Twitter !== '') : ?>
                     <a href="https://www.twitter.com/<?= InputUtils::escapeAttribute($per_Twitter) ?>" target="_blank" rel="noopener noreferrer" class="text-nowrap"><i class="fa-brands fa-x-twitter me-1"></i>@<?= InputUtils::escapeHTML($per_Twitter) ?></a>
                     <?php endif; ?>
-                    <?php if (strlen($per_LinkedIn) > 0) : ?>
+                    <?php if ($per_LinkedIn !== '') : ?>
                     <a href="https://www.linkedin.com/in/<?= InputUtils::escapeAttribute($per_LinkedIn) ?>" target="_blank" rel="noopener noreferrer" class="text-nowrap"><i class="fa-brands fa-linkedin me-1"></i><?= InputUtils::escapeHTML($per_LinkedIn) ?></a>
                     <?php endif; ?>
                 </div>
@@ -168,7 +173,7 @@ if ($person->isMale()) {
             <?php } ?>
             <button class="btn btn-ghost-secondary" id="printPerson" title="<?= gettext("Print") ?>"><i class="fa-solid fa-print me-1"></i><?= gettext("Print") ?></button>
             <button class="btn btn-ghost-success AddToCart" id="AddPersonToCart" data-cart-id="<?= $iPersonID ?>" data-cart-type="person" title="<?= gettext("Add to Cart") ?>"><i class="fa-solid fa-cart-plus me-1"></i><span class="cartActionDescription"><?= gettext("Cart") ?></span></button>
-            <?php if (AuthenticationManager::getCurrentUser()->isNotesEnabled()) { ?>
+            <?php if (AuthenticationManager::getCurrentUser()->canWriteNotes()) { ?>
             <button type="button" class="btn btn-ghost-info" data-open-note-person="<?= (int) $iPersonID ?>">
                 <i class="fa-solid fa-note-sticky me-1"></i><?= gettext("Add Note") ?>
             </button>
@@ -471,6 +476,10 @@ if ($person->isMale()) {
             (e.g. the admin's own "Church Admin" placeholder person has neither).
         -->
 
+<?php $assignedActivePersonPropertyCount = count(array_filter(
+    $assignedPersonProperties->getArrayCopy(),
+    static fn ($assignment): bool => $assignment->getProperty()->getProActive()
+)); ?>
 <?php if ($bOkToEdit && count($allPersonProperties) !== 0) : ?>
 <div class="modal fade" id="add-person-property-modal" data-edit-title="<?= InputUtils::escapeAttribute(gettext('Edit Property')) ?>" data-save-label="<?= InputUtils::escapeAttribute(gettext('Save')) ?>" tabindex="-1" aria-labelledby="add-person-property-title" aria-hidden="true">
     <div class="modal-dialog">
@@ -495,7 +504,7 @@ if ($person->isMale()) {
                                         $attributes = "value=\"{$pro_ID}\"";
                                         $pro_Prompt = $prop->getProPrompt() ?? '';
                                         if (!empty($pro_Prompt)) {
-                                            $attributes .= " data-pro_Prompt=\"" . InputUtils::escapeAttribute($pro_Prompt) . "\"";
+                                            $attributes .= ' data-pro_Prompt="' . InputUtils::escapeAttribute($pro_Prompt) . '"';
                                         }
                                         echo "<option {$attributes}>" . InputUtils::escapeHTML(gettext($prop->getProName())) . "</option>";
                                     } ?>
@@ -517,6 +526,10 @@ if ($person->isMale()) {
         <?php if ($canSendEmail) : ?>
         <script src="<?= SystemURLs::assetVersioned('/skin/v2/email-composer.min.js') ?>" defer nonce="<?= SystemURLs::getCSPNonce() ?>"></script>
         <?php endif; ?>
+
+        <?php $importantDatesOwner = 'person'; $importantDatesOwnerId = (int) $person->getId(); include __DIR__ . '/partials/important-dates-card.php'; ?>
+
+        <?php $registerPersonId = (int) $person->getId(); include __DIR__ . '/partials/register-card.php'; ?>
 
         <!-- Tabbed Content -->
         <div class="card">
@@ -592,7 +605,7 @@ if ($person->isMale()) {
         <div class="mb-4">
             <div class="d-flex align-items-center mb-2">
                 <h4 class="m-0"><i class="fa-solid fa-hashtag me-1"></i> <?= gettext('Properties') ?></h4>
-                <?php if ($bOkToEdit && count($allPersonProperties) > count($assignedPersonProperties)) : ?>
+                <?php if ($bOkToEdit && count($allPersonProperties) > $assignedActivePersonPropertyCount) : ?>
                 <button type="button" class="btn btn-sm btn-outline-primary ms-auto d-print-none" id="add-person-property-btn" data-bs-toggle="modal" data-bs-target="#add-person-property-modal"><i class="fa-solid fa-plus me-1"></i><?= gettext('Add Property') ?></button>
                 <?php endif; ?>
             </div>
@@ -605,9 +618,12 @@ if ($person->isMale()) {
                             $prop     = $rp->getProperty();
                             $propType = $prop->getPropertyType();
                             $value    = $rp->getPropertyValue(); ?>
-                            <div class="list-group-item px-0 d-flex align-items-center">
+                            <div class="list-group-item px-0 d-flex align-items-center<?= $prop->getProActive() ? '' : ' d-print-none' ?>">
                                 <div class="me-auto">
                                     <strong><?= InputUtils::escapeHTML(gettext($prop->getProName())) ?></strong>
+                                    <?php if (!$prop->getProActive()): ?>
+                                        <span class="badge bg-secondary-lt text-secondary ms-1"><?= gettext('Inactive') ?></span>
+                                    <?php endif; ?>
                                     <?php if ($propType) { ?>
                                         <span class="badge bg-secondary-lt text-secondary ms-1"><?= InputUtils::escapeHTML($propType->getPrtName()) ?></span>
                                     <?php } ?>
@@ -615,7 +631,7 @@ if ($person->isMale()) {
                                         <small class="text-body-secondary d-block"><?= InputUtils::escapeHTML($value) ?></small>
                                     <?php } ?>
                                 </div>
-                                <?php if ($bOkToEdit && !empty($prop->getProPrompt())) { ?>
+                                <?php if ($bOkToEdit && $prop->getProActive() && !empty($prop->getProPrompt())) { ?>
                                     <button type="button" class="btn btn-sm btn-ghost-secondary edit-property-btn" data-property_id="<?= (int) $rp->getPropertyId() ?>" data-property_name="<?= InputUtils::escapeAttribute(gettext($prop->getProName())) ?>" data-prompt="<?= InputUtils::escapeAttribute($prop->getProPrompt()) ?>" data-value="<?= InputUtils::escapeAttribute((string) $value) ?>" title="<?= gettext('Edit') ?>">
                                         <i class="fa-solid fa-pen"></i>
                                     </button>
@@ -702,8 +718,8 @@ if ($person->isMale()) {
                         <?php } ?>
                     </div>
                     <?php
-                    $volunteerQualifications = $volunteerQualifications ?? [];
-                    $volunteerAssignments    = $volunteerAssignments ?? [];
+                    $volunteerQualifications ??= [];
+                    $volunteerAssignments    ??= [];
                     $volunteerEmpty          = count($volunteerQualifications) === 0
                                               && count($volunteerAssignments) === 0;
                     $volunteerStatusBadges   = [

@@ -1,6 +1,7 @@
 <?php
 
 use ChurchCRM\dto\SystemURLs;
+use ChurchCRM\Service\CalendarTheme;
 use ChurchCRM\Utils\InputUtils;
 
 require SystemURLs::getDocumentRoot() . '/Include/Header.php';
@@ -35,7 +36,10 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
         <div id="<?= InputUtils::escapeAttribute($section['id']) ?>" class="mb-3"
              data-title="<?= InputUtils::escapeAttribute($section['title']) ?>"
              data-icon="<?= InputUtils::escapeAttribute($section['icon']) ?>"
-
+             data-csrf-token="<?= InputUtils::escapeAttribute($csrfToken) ?>"
+             <?php if ($section['id'] === 'calendarSettings') : ?>
+             data-palettes="<?= InputUtils::jsonEncodeForAttribute(CalendarTheme::PALETTES) ?>"
+             <?php endif; ?>
              data-settings="<?= InputUtils::jsonEncodeForAttribute($section['settings']) ?>"></div>
     <?php endforeach; ?>
 </div>

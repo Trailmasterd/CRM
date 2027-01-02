@@ -1,6 +1,7 @@
 <?php
 
 use ChurchCRM\dto\SystemURLs;
+use ChurchCRM\Utils\PhpCurl;
 
 require SystemURLs::getDocumentRoot() . '/Include/Header.php';
 ?>
@@ -23,6 +24,12 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
         </nav>
     </div>
 </div>
+
+<?php if (!PhpCurl::available()): ?>
+<div class="alert alert-warning" role="alert" id="external-backup-curl-required">
+    <?= htmlspecialchars(PhpCurl::requiredMessage(), ENT_QUOTES, 'UTF-8') ?>
+</div>
+<?php endif; ?>
 
 <!-- Status Overview -->
 <div class="row">
@@ -226,7 +233,7 @@ $(document).ready(function() {
             var icon = data.success ? 'check-circle' : 'times-circle';
             $('#testResult').html(
                 '<div class="alert ' + alertClass + '">' +
-                '<i class="fa-solid fa-' + icon + ' me-1"></i>' + data.message +
+                '<i class="fa-solid fa-' + icon + ' me-1"></i>' + window.CRM.escapeHtml(data.message || '') +
                 '</div>'
             );
         })
@@ -266,7 +273,7 @@ $(document).ready(function() {
             var icon = data.success ? 'check-circle' : 'times-circle';
             $('#backupResult').html(
                 '<div class="alert ' + alertClass + '">' +
-                '<i class="fa-solid fa-' + icon + ' me-1"></i>' + data.message +
+                '<i class="fa-solid fa-' + icon + ' me-1"></i>' + window.CRM.escapeHtml(data.message || '') +
                 '</div>'
             );
             if (data.success) {

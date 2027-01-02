@@ -9,6 +9,7 @@ use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\model\ChurchCRM\Person;
 use ChurchCRM\model\ChurchCRM\UserSetting;
 use ChurchCRM\Plugin\PluginManager;
+use ChurchCRM\Service\EmailComposerService;
 use ChurchCRM\Service\NotificationService;
 use ChurchCRM\Service\PersonService;
 use ChurchCRM\Service\SystemService;
@@ -18,6 +19,8 @@ use ChurchCRM\Utils\CSRFUtils;
 use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\DateTimeUtils;
 use ChurchCRM\Utils\InputUtils;
+use ChurchCRM\Utils\MapTiles;
+use ChurchCRM\Utils\TablePageSize;
 use ChurchCRM\Utils\SystemIdentity;
 use ChurchCRM\view\MenuRenderer;
 use ChurchCRM\Service\DashboardLandingService;
@@ -26,6 +29,7 @@ use ChurchCRM\Service\InstallSetupService;
 use ChurchCRM\Service\LocaleService;
 
 $localeInfo = Bootstrapper::getCurrentLocale();
+$headerPageName = $issueReportPath ?? ($_SERVER['REQUEST_URI'] ?? '');
 
 // Turn ON output buffering
 ob_start();
@@ -86,7 +90,7 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
     <div class="modal-dialog">
       <div class="modal-content" id="bugForm">
         <form name="issueReport">
-          <input type="hidden" name="pageName" value="<?= InputUtils::escapeAttribute($_SERVER['REQUEST_URI'] ?? '') ?>"/>
+          <input type="hidden" name="pageName" value="<?= InputUtils::escapeAttribute($headerPageName) ?>"/>
           <div class="modal-header">
             <h5 class="modal-title"><i class="fa-solid fa-bug me-2"></i><?= gettext('Report an Issue') ?></h5>
             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="<?= gettext('Close') ?>"></button>
@@ -123,41 +127,33 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
 
   <?php
   // Initialize window.CRM and body scripts
-  $tableSizeSetting = $currentUser->getSetting("ui.table.size");
-  if (empty($tableSizeSetting)) {
-      $tableSize = 10;
-  } else {
-      $tableSize = $tableSizeSetting->getValue();
-  }
+  $tableSize = TablePageSize::normalize($currentUser->getSettingValue('ui.table.size'));
   ?>
   <script nonce="<?= SystemURLs::getCSPNonce() ?>">
       window.CRM.applyPageConfig(<?= InputUtils::jsonEncodeForScript([
           'root' => SystemURLs::getRootPath(),
           'fullURL' => SystemURLs::getURL(),
-          'lang' => $localeInfo->getLanguageCode(),
-          'isRTL' => $localeInfo->isRTL(),
+          ...$localeInfo->getClientConfig(),
           'userId' => (string) $currentUser->getId(),
           'userName' => $currentUser->getPerson()?->getFullName() ?? '',
           'version' => $_SESSION['sSoftwareInstalledVersion'] ?? 'unknown',
-          'systemLocale' => $localeInfo->getSystemLocale(),
-          'locale' => $localeInfo->getLocale(),
-          'shortLocale' => $localeInfo->getShortLocale(),
           'timeZone' => SystemConfig::getValue('sTimeZone'),
           'timerJobsMinIntervalMinutes' => SystemService::getTimerJobsMinIntervalMinutes(),
           'maxUploadSize' => SystemService::getMaxUploadFileSize(true),
           'maxUploadSizeBytes' => (string) SystemService::getMaxUploadFileSize(false),
           'datePickerformat' => DateTimeUtils::datePickerJsFormat(),
           'churchWebSite' => SystemConfig::getValue('sChurchWebSite'),
+          'mapTileUrl' => MapTiles::getUrl(),
           'systemConfigs' => [
               'sDateTimeFormat' => json_decode(DateTimeUtils::getDateTimeFormatForJs(), true),
           ],
           'comm' => [
               'emailSendingEnabled' => SystemConfig::isEmailEnabled(),
-              'emailSignature' => \ChurchCRM\Service\EmailComposerService::defaultSignature($currentUser),
+              'emailSignature' => EmailComposerService::defaultSignature($currentUser),
               'vonageEnabled' => PluginManager::getPlugin('vonage')?->isConfigured() ?? false,
               'defaultEmailToAddress' => $currentUser->isEmailEnabled() ? SystemConfig::getValue('sToEmailAddress') : '',
               'emailHistoryURL' => match (true) {
-                  $currentUser->isAdmin()        => SystemURLs::getRootPath() . '/admin/email/log',
+                  $currentUser->canReadCommunicationLog() => SystemURLs::getRootPath() . '/admin/email/log',
                   $currentUser->isEmailEnabled() => SystemURLs::getRootPath() . '/people/email',
                   default                        => '',
               },
@@ -166,9 +162,10 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
           'permissions' => [
               'addRecords' => $currentUser->isAddRecordsEnabled(),
               'editRecords' => $currentUser->isEditRecordsEnabled(),
+              'exportPeopleLists' => $currentUser->canExportPeopleLists(),
           ],
           'personDeleteBlocked' => (object) PersonService::getLoginDeletionBlockedReasons(),
-          'PageName' => $_SERVER['REQUEST_URI'] ?? '',
+          'PageName' => $headerPageName,
           'telemetry' => [
               'level' => TelemetryService::getLevel(),
               'properties' => array_diff_key(TelemetryService::baseProperties(), ['$lib' => true]),
@@ -178,7 +175,8 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
               'distinctID' => SystemIdentity::current(),
           ],
           'currency' => CurrencyFormatter::toArray(),
-          'dataTablePageLength' => (int) $tableSize,
+          'dataTablePageLength' => $tableSize,
+          'dataTableAllLabel' => gettext('All'),
           'dataTableLanguageUrl' => SystemURLs::getRootPath() . '/locale/vendor/datatables/' . $localeInfo->getDataTables() . '.json',
           'localeConfig' => $localeInfo->getLocaleConfigArray(),
       ]) ?>);
@@ -266,7 +264,7 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
         }
         ?>
         <div class="nav-item dropdown <?= $showUpdateMenu ? '' : 'd-none' ?>" id="systemUpdateMenuItem"
-             <?php if ($showUpdateMenu && !$setupMode) { ?>data-csrf-token="<?= InputUtils::escapeAttribute(CSRFUtils::generateToken()) ?>"<?php } ?>>
+             <?php if ($showUpdateMenu && !$setupMode) { ?>data-csrf-token="<?= InputUtils::escapeAttribute(CSRFUtils::generateToken()) ?>" data-update-notice-version="<?= InputUtils::escapeAttribute($updateVersionLabel) ?>"<?php } ?>>
           <a class="nav-link px-0" data-bs-toggle="dropdown" href="#"
              id="upgradeMenu" title="<?= gettext('New Release') ?>">
             <i class="fa-solid fa-download"></i>
@@ -393,8 +391,7 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
         $twoFAGrace = $currentUser->getTwoFactorGraceStatus() === 'within-grace';
         $twoFADaysLeft = $twoFAGrace ? $currentUser->getTwoFactorGraceDaysRemaining() : 0;
         $telemetryPrompt = $currentUser->isAdmin() && !$setupMode
-            && !TelemetryService::capturesPageViews()
-            && SystemConfig::getValue('sTelemetryAskedVersion') === '';
+            && !TelemetryService::isLevelChosen();
         $centerCount = count($centerNotifications) + ($demoDataLoaded ? 1 : 0) + ($twoFAGrace ? 1 : 0) + ($telemetryPrompt ? 1 : 0);
         $centerBadgeClass = ($twoFAGrace && $twoFADaysLeft <= 1) ? 'bg-danger' : 'bg-primary';
         foreach ($centerNotifications as $centerNotification) {
@@ -437,6 +434,8 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
                             data-title="<?= InputUtils::escapeAttribute($notification->getTitle()) ?>"
                             data-message="<?= InputUtils::escapeAttribute($notification->getDetails() ?: $notification->getMessage()) ?>"
                             data-url="<?= InputUtils::escapeAttribute($notification->getUrl()) ?>"><?= gettext('Read more') ?></button>
+                    <?php elseif ($notification->getActionLabel() !== ''): ?>
+                    <a href="<?= InputUtils::escapeAttribute($notification->getUrl()) ?>" class="btn btn-primary btn-sm"><?= InputUtils::escapeHTML($notification->getActionLabel()) ?></a>
                     <?php else: ?>
                     <a href="<?= InputUtils::escapeAttribute($notification->getUrl()) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary btn-sm"><?= gettext('Learn more') ?></a>
                     <?php endif; ?>
@@ -521,7 +520,11 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
         <!-- User -->
         <?php
         $currentUserName = $currentUser->getName();
-        $userRole        = $currentUser->isAdmin() ? gettext('Administrator') : gettext('Member');
+        $userRole        = match (true) {
+            (bool) $currentUser->getIsOwner() => gettext('Owner'),
+            $currentUser->isAdmin() => gettext('Administrator'),
+            default => gettext('Member'),
+        };
 
         // Generate server-side SVG placeholder (data URI) so the avatar shows
         // immediately on page load while the client-side avatar loader runs.
@@ -618,9 +621,9 @@ $_currencySymbolCss = json_encode(CurrencyFormatter::symbol(), JSON_UNESCAPED_UN
 <?php endif; ?>
 <?php
     // Unified page header defaults (backward-compatible)
-    $sPageSubtitle = $sPageSubtitle ?? '';
-    $aBreadcrumbs = $aBreadcrumbs ?? [];
-    $sPageHeaderButtons = $sPageHeaderButtons ?? '';
+    $sPageSubtitle ??= '';
+    $aBreadcrumbs ??= [];
+    $sPageHeaderButtons ??= '';
     ?>
     <div class="page-header">
       <div class="container-xl">

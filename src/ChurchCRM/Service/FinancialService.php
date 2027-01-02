@@ -9,7 +9,6 @@ use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\Utils\MICRUtils;
 use ChurchCRM\model\ChurchCRM\Deposit;
 use ChurchCRM\model\ChurchCRM\DepositQuery;
-use ChurchCRM\model\ChurchCRM\DonationFundQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\Map\DepositTableMap;
 use ChurchCRM\model\ChurchCRM\Map\DonationFundTableMap;
@@ -17,20 +16,15 @@ use ChurchCRM\model\ChurchCRM\Map\PledgeTableMap;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\Pledge;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
-use ChurchCRM\Plugin\Hook\HookManager;
-use ChurchCRM\Plugin\Hooks;
 use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\DateTimeUtils;
 use ChurchCRM\Utils\FiscalYearUtils;
 use ChurchCRM\Utils\InputUtils;
 use ChurchCRM\Utils\LoggerUtils;
 use ChurchCRM\Utils\TransactionConflict;
-use ChurchCRM\Service\AuthService;
-use ChurchCRM\Service\DonationFundService;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Collection\ObjectCollection;
 use Propel\Runtime\Connection\ConnectionInterface;
-use Propel\Runtime\Map\TableMap;
 use Propel\Runtime\Propel;
 
 class FinancialService
@@ -109,15 +103,15 @@ class FinancialService
         AuthService::requireUserGroupMembership('bFinance');
         $query = PledgeQuery::create()
             ->filterByDepId((int) $id)
-            ->filterByPledgeOrPayment('Payment');
+            ->filterByPledgeOrPayment('Payment')
+            ->filterOutGiftsInKind();
         if ($type) {
             $query->filterByMethod($type);
         }
         $query->addAsColumn('deposit_total', 'SUM(' . PledgeTableMap::COL_PLG_AMOUNT . ')')
             ->select(['deposit_total']);
-        $deposit_total = $query->findOne();
 
-        return $deposit_total;
+        return $query->findOne();
     }
         // ...existing code...
 
@@ -138,7 +132,6 @@ class FinancialService
      *
      * Includes family info, fund name, per-row amounts, and deposit association.
      *
-     * @param string $groupKey
      * @return array{
      *   groupKey: string,
      *   familyId: int,
@@ -222,9 +215,11 @@ class FinancialService
                 'nonDeductible'        => (float) $pledge->getNondeductible(),
                 'nonDeductible_formatted' => CurrencyFormatter::format($pledge->getNondeductible()),
                 'comment'              => $pledge->getComment() ?? '',
+                'problem'              => (bool) $pledge->getProblem(),
             ];
         }
 
+        $header['problem'] = array_any($funds, static fn (array $fund): bool => $fund['problem']);
         $header['total'] = $total;
         $header['total_formatted'] = CurrencyFormatter::format($total);
         $header['funds'] = $funds;
@@ -235,7 +230,6 @@ class FinancialService
     /**
      * Delete ALL pledge rows sharing a GroupKey (multi-fund aware).
      *
-     * @param string $groupKey
      * @throws \InvalidArgumentException when the group key does not exist
      */
     public function deletePledgeGroup(string $groupKey): void
@@ -323,8 +317,8 @@ class FinancialService
         if (empty($payment->type) || $payment->type !== 'Payment') {
             return;
         }
-        $method = $payment->iMethod ?? '';
-        if ($method === 'TRANSFER') {
+        $method = strtoupper((string) ($payment->iMethod ?? ''));
+        if (in_array($method, ['TRANSFER', Pledge::METHOD_GIFT_IN_KIND], true)) {
             return;
         }
         $checkNumber = trim((string) ($payment->iCheckNo ?? ''));
@@ -659,7 +653,6 @@ class FinancialService
      *
      * @param string|null $fyStartDate Fiscal year start date; null = all time
      * @param string|null $fyEndDate   Fiscal year end date;   null = all time
-     * @return float|null
      */
     public function getYtdPaymentTotal(?string $fyStartDate = null, ?string $fyEndDate = null): ?float
     {
@@ -719,7 +712,8 @@ class FinancialService
     public function getPaymentsByFundPerDay(?string $fromDate = null, ?string $toDate = null): array
     {
         $query = PledgeQuery::create()
-            ->filterByPledgeOrPayment('Payment');
+            ->filterByPledgeOrPayment('Payment')
+            ->filterOutGiftsInKind();
         // One deposit join, filtered by deposit date — see PledgeQuery::filterByDateRange():
         // opening a second useDepositQuery() (or an innerJoinWithDeposit() first) leaves
         // conditions pointing at a stale alias and the query returns no rows.
@@ -750,14 +744,12 @@ class FinancialService
                 $dates[] = $date;
             }
             $fundId = (int) $row['FundId'];
-            if (!isset($funds[$fundId])) {
-                $funds[$fundId] = [
-                    'fundId' => $fundId,
-                    'name'   => $row['FundName'] ?? gettext('Unknown Fund'),
-                    'total'  => 0.0,
-                    'byDate' => [],
-                ];
-            }
+            $funds[$fundId] ??= [
+                'fundId' => $fundId,
+                'name'   => $row['FundName'] ?? gettext('Unknown Fund'),
+                'total'  => 0.0,
+                'byDate' => [],
+            ];
             $amount = (float) $row['TotalAmount'];
             $funds[$fundId]['byDate'][$date] = $amount;
             $funds[$fundId]['total'] += $amount;
@@ -785,7 +777,6 @@ class FinancialService
      *
      * @param string|null $fyStartDate Fiscal year start date; null = all time
      * @param string|null $fyEndDate   Fiscal year end date;   null = all time
-     * @return float|null
      */
     public function getYtdPledgeTotal(?string $fyStartDate = null, ?string $fyEndDate = null): ?float
     {
@@ -805,7 +796,6 @@ class FinancialService
      *
      * @param string|null $fyStartDate Fiscal year start date; null = all time
      * @param string|null $fyEndDate   Fiscal year end date;   null = all time
-     * @return int
      */
     public function getYtdPaymentCount(?string $fyStartDate = null, ?string $fyEndDate = null): int
     {
@@ -844,8 +834,6 @@ class FinancialService
     /**
      * The deposit in hand: the session's open deposit, else the newest open deposit.
      * A closed session deposit is returned only when no deposit is open.
-     *
-     * @return Deposit|null
      */
     public function getCurrentDeposit(): ?Deposit
     {
@@ -861,8 +849,6 @@ class FinancialService
 
     /**
      * Get current deposit ID from session.
-     *
-     * @return int|null
      */
     public function getCurrentDepositId(): ?int
     {
@@ -931,7 +917,6 @@ class FinancialService
      * Returns years in descending order (most recent first), limited to $maxYears.
      * Pass 0 for $maxYears for no limit.
      *
-     * @param int $familyId
      * @param int $maxYears Maximum years to return (0 = no limit)
      * @return int[] Array of 4-digit calendar years
      */

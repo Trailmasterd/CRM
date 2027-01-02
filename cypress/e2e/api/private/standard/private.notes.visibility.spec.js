@@ -71,13 +71,14 @@ describe("Notes Visibility Policy (#9036)", () => {
     // Read gating: GET /person/{id}/notes and GET /family/{id}/notes
     // -----------------------------------------------------------------------
     describe("Read gating — GET notes endpoints", () => {
-        it("Admin can GET person notes → 200 including private", () => {
+        it("Admin can read their own and another author's private notes in the person list", () => {
             cy.makePrivateAdminAPICall("GET", "/api/person/2/notes", null, 200).then(resp => {
                 expect(resp.body).to.have.property("notes");
                 expect(resp.body.notes).to.be.an("array");
-                const ids = resp.body.notes.map(n => n.id);
-                expect(ids).to.include(fixtures.adminPrivatePersonNote);
-                expect(ids).to.include(fixtures.adminPublicPersonNote);
+                const notes = new Map(resp.body.notes.map(n => [n.id, n.text]));
+                expect(notes.get(fixtures.adminPrivatePersonNote)).to.include("Private person note by admin");
+                expect(notes.get(fixtures.userPrivatePersonNote)).to.include("Private person note by user");
+                expect(notes.get(fixtures.adminPublicPersonNote)).to.include("Public person note by admin");
             });
         });
 
@@ -203,9 +204,12 @@ describe("Notes Visibility Policy (#9036)", () => {
                 });
         });
 
-        it("john.plainauth (Notes=1, no EditRecords) CANNOT POST person note → 403", () => {
+        it("john.plainauth (Notes=1, no EditRecords) can POST person note → 201", () => {
             cy.makePrivatePlainAuthAPICall("POST", "/api/person/2/note",
-                { text: "<p>Should fail</p>", private: false }, 403);
+                { text: "<p>Written without edit access</p>", private: false }, 201)
+                .then(resp => {
+                    cy.makePrivateAdminAPICall("DELETE", `/api/note/${resp.body.note.id}`, null, 200);
+                });
         });
 
         it("noperm.user (Notes=0) CANNOT POST person note → 403", () => {

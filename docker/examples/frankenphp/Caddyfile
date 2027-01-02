@@ -38,6 +38,8 @@
     # Document root: path to ChurchCRM's src/ directory
     root * /var/www/html
 
+    redir /setup /setup/
+
     # Enable compression for all responses
     encode zstd br gzip
 
@@ -74,6 +76,9 @@
     # These files must only execute through their application's index.php.
     @cli path /cli /cli/*
     respond @cli 404
+
+    @mysql path /mysql /mysql/*
+    respond @mysql 404
 
     @internalPhp path_regexp internalphp (?i)^/(v2/templates|admin/views|finance/views|people/views|groups/views|event/views|fundraiser/views|ministries/views|locations/views|account/views)/.*\.php(/|$)
     respond @internalPhp 404
@@ -245,6 +250,8 @@
 #     }
 #     @cli path /churchcrm/cli /churchcrm/cli/*
 #     respond @cli 404
+#     @mysql path /churchcrm/mysql /churchcrm/mysql/*
+#     respond @mysql 404
 #     @internalPhp path_regexp internalphp (?i)^/churchcrm/(v2/templates|admin/views|finance/views|people/views|groups/views|event/views|fundraiser/views|ministries/views|locations/views|account/views)/.*\.php(/|$)
 #     respond @internalPhp 404
 #     @portalRoutes path_regexp portalroutes (?i)^/churchcrm/portal/routes/.*\.php$

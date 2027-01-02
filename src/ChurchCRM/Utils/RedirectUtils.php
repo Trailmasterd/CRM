@@ -11,9 +11,9 @@ class RedirectUtils
      *
      * @throws \Exception
      */
-    public static function redirect(string $sRelativeURL): void
+    public static function redirect(string $sRelativeURL): never
     {
-        if (substr($sRelativeURL, 0, 1) != '/') {
+        if (!str_starts_with($sRelativeURL, '/')) {
             $sRelativeURL = '/' . $sRelativeURL;
         }
         if (substr($sRelativeURL, 0, strlen(SystemURLs::getRootPath())) != SystemURLs::getRootPath()) {
@@ -25,15 +25,28 @@ class RedirectUtils
         exit;
     }
 
-    public static function absoluteRedirect(string $sTargetURL): void
+    /**
+     * True when a person opened this page, false for a background request (fetch, XHR)
+     * that would follow a redirect without showing it.
+     */
+    public static function isPageNavigation(): bool
+    {
+        if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest') {
+            return false;
+        }
+
+        return ($_SERVER['HTTP_SEC_FETCH_MODE'] ?? 'navigate') === 'navigate';
+    }
+
+    public static function absoluteRedirect(string $sTargetURL): never
     {
         header('Location: ' . $sTargetURL);
         exit;
     }
 
-    public static function securityRedirect(string $missingRole): void
+    public static function securityRedirect(string $missingRole): never
     {
-        LoggerUtils::getAppLogger()->warning('Security Redirect Request due to Role: ' . $missingRole);
+        LoggerUtils::getAppLogger()->warning('Security redirect: the user lacks a role', ['role' => $missingRole]);
         self::redirect('v2/access-denied?role=' . urlencode($missingRole));
     }
 

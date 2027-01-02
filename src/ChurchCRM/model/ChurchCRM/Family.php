@@ -17,6 +17,7 @@ use ChurchCRM\Plugin\Hook\HookManager;
 use ChurchCRM\Plugin\Hooks;
 use ChurchCRM\Service\DirectoryListingService;
 use ChurchCRM\Service\FamilyPortalInvitationService;
+use ChurchCRM\Utils\AnnualDate;
 use ChurchCRM\Utils\GeoUtils;
 use ChurchCRM\Utils\InputUtils;
 use ChurchCRM\Utils\LoggerUtils;
@@ -175,8 +176,8 @@ class Family extends BaseFamily implements PhotoInterface
             return false;
         }
 
-        $primary = array_map('mb_strtolower', $this->getPrimaryAddressParts());
-        $second = array_map('mb_strtolower', $this->getSecondaryAddressParts());
+        $primary = array_map(mb_strtolower(...), $this->getPrimaryAddressParts());
+        $second = array_map(mb_strtolower(...), $this->getSecondaryAddressParts());
 
         return $primary !== $second;
     }
@@ -354,6 +355,28 @@ class Family extends BaseFamily implements PhotoInterface
         return '';
     }
 
+    private function weddingAnnualDate(): AnnualDate
+    {
+        return AnnualDate::fromDate($this->getWeddingdate());
+    }
+
+    /** True on the day the wedding anniversary is observed (see AnnualDate for February 29). */
+    public function isWeddingAnniversaryToday(?\DateTimeInterface $today = null): bool
+    {
+        return $this->weddingAnnualDate()->isToday($today);
+    }
+
+    public function getWeddingAnniversaryOccurrence(int $year): ?\DateTimeImmutable
+    {
+        return $this->weddingAnnualDate()->occurrenceInYear($year);
+    }
+
+    /** Signed days to the observed anniversary: 0 today, positive upcoming, negative recent; null without a wedding date. */
+    public function getDaysUntilWeddingAnniversary(?\DateTimeInterface $today = null): ?int
+    {
+        return $this->weddingAnnualDate()->daysUntil($today);
+    }
+
     /**
      * Enforce the one invariant the second address carries: the "this is the
      * mailing address" flag is meaningless without an address to send mail to,
@@ -400,7 +423,7 @@ class Family extends BaseFamily implements PhotoInterface
             FamilyTableMap::COL_FAM_ADDRESS1, FamilyTableMap::COL_FAM_ADDRESS2, FamilyTableMap::COL_FAM_CITY, FamilyTableMap::COL_FAM_STATE, FamilyTableMap::COL_FAM_ZIP,
             FamilyTableMap::COL_FAM_SECONDADDRESS1, FamilyTableMap::COL_FAM_SECONDADDRESS2, FamilyTableMap::COL_FAM_SECONDCITY, FamilyTableMap::COL_FAM_SECONDSTATE, FamilyTableMap::COL_FAM_SECONDZIP,
         ];
-        if (array_filter($contactColumns, fn (string $column): bool => $this->isColumnModified($column)) !== []) {
+        if (array_filter($contactColumns, $this->isColumnModified(...)) !== []) {
             $stored = DirectoryListingService::storedFamilyRow((int) $this->getId(), $con);
             if ($stored !== null) {
                 DirectoryListingService::keepMemberCopiesHidden((int) $this->getId(), $stored, DirectoryListingService::contactRow($this), $con);
@@ -615,7 +638,7 @@ class Family extends BaseFamily implements PhotoInterface
     public function getEmailRecipient(): ?Person
     {
         foreach ([$this->getHeadPeople(), $this->getSpousePeople()] as $people) {
-            $candidates = array_values(array_filter($people, fn (Person $person): bool => $this->canReceiveFamilyEmail($person)));
+            $candidates = array_values(array_filter($people, $this->canReceiveFamilyEmail(...)));
             if ($candidates !== []) {
                 usort($candidates, fn (Person $a, Person $b): int => self::ageSortKey($a) <=> self::ageSortKey($b));
 
@@ -637,7 +660,7 @@ class Family extends BaseFamily implements PhotoInterface
     {
         return array_values(array_filter(
             array_merge($this->getHeadPeople(), $this->getSpousePeople()),
-            fn (Person $person): bool => $this->canReceiveFamilyEmail($person)
+            $this->canReceiveFamilyEmail(...)
         ));
     }
 
@@ -781,18 +804,18 @@ class Family extends BaseFamily implements PhotoInterface
         if ($booleanIncludeHOH) {
             $HoH = $this->getHeadPeople();
         }
-        if (count($HoH) == 1) {
+        if (count($HoH) === 1) {
             return $this->getName() . ': ' . $HoH[0]->getFirstName() . ' - ' . $this->getAddress();
-        } elseif (count($HoH) > 1) {
+        }
+        if (count($HoH) > 1) {
             $HoHs = [];
             foreach ($HoH as $person) {
                 $HoHs[] = $person->getFirstName();
             }
 
             return $this->getName() . ': ' . join(',', $HoHs) . ' - ' . $this->getAddress();
-        } else {
-            return $this->getName() . ' ' . $this->getAddress();
         }
+        return $this->getName() . ' ' . $this->getAddress();
     }
 
     /**
@@ -876,9 +899,7 @@ class Family extends BaseFamily implements PhotoInterface
         if (!empty($this->getAddress()) && (!$this->hasLatitudeAndLongitude())) {
             $latLng = GeoUtils::getLatLong($this->getAddress(), null, null, null, $this->getCountry());
             if (!empty($latLng['Latitude']) && !empty($latLng['Longitude'])) {
-                $this->setLatitude($latLng['Latitude']);
-                $this->setLongitude($latLng['Longitude']);
-                $this->save();
+                $this->storeGeocodeIfUnchanged($latLng);
             }
         }
     }
@@ -907,8 +928,10 @@ class Family extends BaseFamily implements PhotoInterface
     {
         return [
             'Id'          => $this->getId(),
+            'name'        => $this->getName(),
             'displayName' => $this->getFamilyString(SystemConfig::getBooleanValue('bSearchIncludeFamilyHOH')),
             'uri'         => SystemURLs::getRootPath() . '/people/family/' . $this->getId(),
+            'isActive'    => $this->isActive(),
         ];
     }
 
@@ -944,7 +967,7 @@ class Family extends BaseFamily implements PhotoInterface
         $email = new FamilyVerificationEmail($recipients['emails'], $this->getName());
         $email->setLogContext(null, (int) $this->getId(), (int) AuthenticationManager::getCurrentUser()->getId());
         if (!$email->send()) {
-            LoggerUtils::getAppLogger()->error($email->getError());
+            LoggerUtils::getAppLogger()->error('Family verification email failed', ['familyId' => $this->getId(), 'error' => $email->getError()]);
 
             throw new \Exception($email->getError());
         }
@@ -963,19 +986,18 @@ class Family extends BaseFamily implements PhotoInterface
         $adults = $this->getAdults();
         $adultsCount = count($adults);
 
-        if ($adultsCount == 1) {
+        if ($adultsCount === 1) {
             return $adults[0]->getFullName();
-        } elseif ($adultsCount == 2) {
+        }
+        if ($adultsCount === 2) {
             $firstLastName = $adults[0]->getLastName();
             $secondLastName = $adults[1]->getLastName();
             if ($firstLastName == $secondLastName) {
                 return $adults[0]->getFirstName() . ' & ' . $adults[1]->getFirstName() . ' ' . $firstLastName;
-            } else {
-                return $adults[0]->getFullName() . ' & ' . $adults[1]->getFullName();
             }
-        } else {
-            return $this->getName() . ' Family';
+            return $adults[0]->getFullName() . ' & ' . $adults[1]->getFullName();
         }
+        return sprintf(gettext('%s Family'), $this->getName());
     }
 
     public function getFirstNameSalutation(): string

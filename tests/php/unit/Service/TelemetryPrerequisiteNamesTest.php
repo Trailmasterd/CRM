@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ChurchCRM\Service;
 
+use ChurchCRM\dto\Prerequisite;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 use Tester\Assert;
@@ -42,7 +43,7 @@ putenv('PHP_TEST_DISPOSABLE_DB');
 (new \ReflectionProperty(TelemetryService::class, 'gitCheckoutOverride'))->setValue(null, false);
 SystemURLs::init('', [], APP_ROOT);
 
-$value = static fn (string $value) => new class($value) {
+$value = static fn (string $value): object => new class($value) {
     public function __construct(private string $value) {}
     public function getValue(): string { return $this->value; }
     public function setValue(string $value): void { $this->value = $value; }
@@ -66,7 +67,7 @@ foreach ($checks as $check) {
 
 $phpXml = array_values(array_filter(
     $checks,
-    static fn ($check): bool => $check->getTelemetryName() === 'PHP XML'
+    static fn (Prerequisite $check): bool => $check->getTelemetryName() === 'PHP XML'
 ));
 Assert::count(1, $phpXml);
 Assert::same('TR:PHP XML', $phpXml[0]->getName());

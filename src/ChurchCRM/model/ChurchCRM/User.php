@@ -87,6 +87,46 @@ class User extends BaseUser
         return $this->can('system.admin');
     }
 
+    public function isBackupRestoreEnabled(): bool
+    {
+        return $this->can('system.backup');
+    }
+
+    public function canExportPeople(): bool
+    {
+        return $this->can('export.people');
+    }
+
+    public function canExportPeopleLists(): bool
+    {
+        return (new AuthorizationService())->canExportPeopleLists($this);
+    }
+
+    public function canReadCommunicationLog(): bool
+    {
+        return $this->can('communication.log.read');
+    }
+
+    public function canManageGroupRoles(): bool
+    {
+        return $this->can('groups.roles.manage');
+    }
+
+    public function canManageGroupSettings(): bool
+    {
+        return $this->can('groups.settings.manage');
+    }
+
+    public function canRecordRegisterEntries(): bool
+    {
+        return $this->can('people.register.update');
+    }
+
+    public function canReadChurchRegister(): bool
+    {
+        return $this->can('people.register.read');
+    }
+
     public function isAddRecordsEnabled(): bool
     {
         return $this->can('people.create');
@@ -107,6 +147,22 @@ class User extends BaseUser
         return $this->can('groups.manage');
     }
 
+    public function canManageSundaySchool(): bool
+    {
+        return $this->isManageGroupsEnabled() || $this->can('sundayschool.manage');
+    }
+
+    /** Event and check-in access comes with the Sunday School Coordinator role or a custom role that includes it. */
+    public function canManageSundaySchoolEvents(): bool
+    {
+        return $this->can('sundayschool.events.manage');
+    }
+
+    public function canManageGroup(Group $group): bool
+    {
+        return $this->isManageGroupsEnabled() || ($group->isSundaySchool() && $this->canManageSundaySchool());
+    }
+
     public function isNotesEnabled(): bool
     {
         return $this->can('notes.read');
@@ -115,6 +171,12 @@ class User extends BaseUser
     public function isFinanceEnabled(): bool
     {
         return $this->can('finance.deposits.manage');
+    }
+
+    /** Finance settings, statement wording and the finance import. */
+    public function isManageFinanceSettingsEnabled(): bool
+    {
+        return $this->can('finance.settings.manage');
     }
 
     public function isManageFundraisersEnabled(): bool
@@ -168,7 +230,7 @@ class User extends BaseUser
             return true;
         }
 
-        return self::isEventsEnabled() && $this->isVolunteerCoordinatorEnabled();
+        return self::isEventsEnabled() && ($this->isVolunteerCoordinatorEnabled() || $this->canManageSundaySchoolEvents());
     }
 
     /**
@@ -178,6 +240,11 @@ class User extends BaseUser
     public static function isEventsEnabled(): bool
     {
         return SystemConfig::getBooleanValue('bEnabledEvents');
+    }
+
+    public function canManageMinistrySettings(): bool
+    {
+        return $this->can('ministries.settings.manage');
     }
 
     public function isManageMinistriesEnabled(): bool
@@ -278,10 +345,8 @@ class User extends BaseUser
     /**
      * Returns true if the current user may read private notes authored by other users.
      *
-     * Policy: admins may read any private note (full content visible in timeline,
-     * API). Non-admin users may only read their own private notes;
-     * that author-equality check is handled in Note::isVisibleTo(), so this method
-     * governs only the "read someone else's private note" case.
+     * Being an administrator is not enough: private notes need their own permission.
+     * Everyone reads the private notes they wrote; Note::isVisibleTo() handles that.
      *
      * $personId / $familyId are reserved for future ABAC extensions (e.g. a future
      * per-record delegate granted read access to specific private notes).
@@ -291,7 +356,12 @@ class User extends BaseUser
      */
     public function canReadPrivateNotes(?int $personId = null, ?int $familyId = null): bool
     {
-        return $this->isAdmin();
+        return $this->can('notes.private.read');
+    }
+
+    public function canWriteNotes(): bool
+    {
+        return $this->can('notes.create');
     }
 
     /**
@@ -303,7 +373,7 @@ class User extends BaseUser
      */
     public function canWriteNoteOnFamily(?int $familyId = null): bool
     {
-        return $this->can('notes.create');
+        return $this->canWriteNotes();
     }
 
     /**
@@ -547,7 +617,7 @@ class User extends BaseUser
      * with no signed-in user (a password reset from an emailed link), is credited to
      * the account's own person.
      */
-    public function createTimeLineNote($type): void
+    public function createTimeLineNote($type, ?string $detail = null): void
     {
         $text = match ($type) {
             'created' => gettext('system user created'),
@@ -562,17 +632,25 @@ class User extends BaseUser
             '2fa-enrolled' => gettext('system user turned on two-factor authentication'),
             '2fa-removed' => gettext('system user turned off two-factor authentication'),
             '2fa-disabled' => gettext('system user two-factor authentication disabled by admin'),
+            'passkey-added' => gettext('system user added a passkey'),
+            'passkey-removed' => gettext('system user removed a passkey'),
+            'passkey-removed-admin' => gettext('system user passkey removed by an administrator'),
             'login' => gettext('Signed in'),
+            'login-passkey' => gettext('Signed in with a passkey'),
             default => null,
         };
         if ($text === null) {
             return;
         }
+        if ($detail !== null && $detail !== '') {
+            $text .= ' (' . $detail . ')';
+        }
 
         $note = new Note();
         $note->setPerId($this->getPersonId());
-        $note->setEntered($type === 'login' ? (int) $this->getId() : self::timelineAuthorId((int) $this->getId()));
-        $note->setType($type === 'login' ? self::NOTE_TYPE_LOGIN : self::NOTE_TYPE_ACCOUNT);
+        $isSignIn = $type === 'login' || $type === 'login-passkey';
+        $note->setEntered($isSignIn ? (int) $this->getId() : self::timelineAuthorId((int) $this->getId()));
+        $note->setType($isSignIn ? self::NOTE_TYPE_LOGIN : self::NOTE_TYPE_ACCOUNT);
         $note->setText($text);
         $note->save();
     }
@@ -627,6 +705,14 @@ class User extends BaseUser
         $setting->save();
     }
 
+    public function clearSetting(string $name): void
+    {
+        $setting = $this->getSetting($name);
+        if ($setting !== null) {
+            $setting->delete();
+        }
+    }
+
     public function getSettingValue($name)
     {
         $userSetting = $this->getSetting($name);
@@ -659,7 +745,7 @@ class User extends BaseUser
     public function getThemeMode(): string
     {
         $raw = $this->getSettingValue(UserSetting::UI_STYLE);
-        if ($raw === null || $raw === '' || $raw === 'auto') {
+        if (in_array($raw, [null, '', 'auto'], true)) {
             return 'auto';
         }
         if ($raw === 'dark') {
@@ -761,7 +847,7 @@ class User extends BaseUser
         }
         try {
             return explode(',', Crypto::decryptWithPassword($encrypted, KeyManagerUtils::getTwoFASecretKey()));
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             return [];
         }
     }
@@ -930,7 +1016,7 @@ class User extends BaseUser
             }
 
             return false;
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             return false;
         }
     }
@@ -978,7 +1064,7 @@ class User extends BaseUser
     public function userChangePassword($oldPassword, $newPassword): void
     {
         if (!$this->isPasswordValid($oldPassword)) {
-            throw new PasswordChangeException('Old', gettext('Incorrect password supplied for current user'));
+            throw new PasswordChangeException('Old', gettext('The current password you entered is not correct.'));
         }
 
         $this->validateNewPassword($newPassword);
@@ -1007,17 +1093,35 @@ class User extends BaseUser
             throw new PasswordChangeException('New', gettext('Your password choice is too obvious. Please choose something else.'));
         }
 
-        if (strlen($newPassword) < SystemConfig::getIntValue('iMinPasswordLength')) {
-            throw new PasswordChangeException('New', gettext('Your new password must be at least') . ' ' . SystemConfig::getIntValue('iMinPasswordLength') . ' ' . gettext('characters'));
+        if (mb_strlen($newPassword) < SystemConfig::getIntValue('iMinPasswordLength')) {
+            throw new PasswordChangeException('New', self::getPasswordLengthRule());
         }
     }
 
-    private function getIsPasswordPermissible($newPassword): bool
+    public static function getPasswordLengthRule(): string
+    {
+        $minLength = SystemConfig::getIntValue('iMinPasswordLength');
+
+        return sprintf(ngettext('Passwords must be at least %s character long.', 'Passwords must be at least %s characters long.', $minLength), $minLength);
+    }
+
+    /** Every rule a new password has to meet, for display next to the field. */
+    public static function getPasswordRules(bool $replacesCurrentPassword): string
+    {
+        $rules = [self::getPasswordLengthRule(), gettext('Do not use your name or a common password.')];
+        if ($replacesCurrentPassword) {
+            $rules[] = gettext('Choose one that is clearly different from your current password.');
+        }
+
+        return implode(' ', $rules);
+    }
+
+    private function getIsPasswordPermissible(string $newPassword): bool
     {
         $aBadPasswords = explode(',', strtolower(SystemConfig::getValue('aDisallowedPasswords')));
-        $aBadPasswords[] = strtolower($this->getPerson()->getFirstName());
-        $aBadPasswords[] = strtolower($this->getPerson()->getMiddleName());
-        $aBadPasswords[] = strtolower($this->getPerson()->getLastName());
+        $aBadPasswords[] = strtolower((string) $this->getPerson()->getFirstName());
+        $aBadPasswords[] = strtolower((string) $this->getPerson()->getMiddleName());
+        $aBadPasswords[] = strtolower((string) $this->getPerson()->getLastName());
 
         return !in_array(strtolower($newPassword), $aBadPasswords);
     }

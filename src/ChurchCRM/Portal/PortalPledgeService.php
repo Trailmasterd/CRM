@@ -32,11 +32,11 @@ use Propel\Runtime\Propel;
  * columns; plg_amount holds the fiscal-year total, as office pledges do. Ending a
  * pledge moves its last gift date, so the total shrinks to the gifts up to the end.
  */
-final class PortalPledgeService
+final readonly class PortalPledgeService
 {
-    public const OWNER_ME = 'me';
-    public const OWNER_HOUSEHOLD = 'household';
-    public const SCHEDULES = ['Once', 'Weekly', 'Monthly', 'Quarterly'];
+    public const string OWNER_ME = 'me';
+    public const string OWNER_HOUSEHOLD = 'household';
+    public const array SCHEDULES = ['Once', 'Weekly', 'Monthly', 'Quarterly'];
 
     public function __construct(private Person $actor, private GivingScope $scope)
     {
@@ -67,7 +67,7 @@ final class PortalPledgeService
     {
         $current = FiscalYearUtils::getCurrentFiscalYearId();
 
-        return array_map(static fn (int $fyId): array => self::fiscalYear($fyId), [$current, $current + 1]);
+        return array_map(self::fiscalYear(...), [$current, $current + 1]);
     }
 
     /**
@@ -140,6 +140,9 @@ final class PortalPledgeService
         return $result;
     }
 
+    /**
+     * @param array<string, mixed> $input
+     */
     public function create(array $input): array
     {
         $owner = (string) ($input['owner'] ?? self::OWNER_ME);
@@ -180,7 +183,8 @@ final class PortalPledgeService
     /**
      * Moves the last gift date back to the cutoff, today when none is given. A
      * cutoff past the current last gift date keeps that date: ending never adds
-     * gifts. The pledge is read under its row locks, so two Ends at once apply
+     * gifts. A cutoff before the pledge's start date ends the pledge at its
+     * start date. The pledge is read under its row locks, so two Ends at once apply
      * one after the other, and it keeps its fiscal year and its funds, a fund the
      * office has since closed included.
      */
@@ -196,11 +200,15 @@ final class PortalPledgeService
             $start = $first->getFirstInstallment('Y-m-d') ?? $first->getDate('Y-m-d');
             $last = $first->getLastInstallment('Y-m-d') ?? self::fiscalYear((int) $first->getFyId())['endDate'];
             $gifts = $this->giftCount($first, $start, $last);
+            $endDate = DateTimeUtils::parseIsoDate($cutoff) > $last ? $last : $cutoff;
+            if ($endDate < $start) {
+                $endDate = $start;
+            }
             $plan = $this->plan([
                 'funds'    => array_map(fn (Pledge $row): array => ['fund' => (int) $row->getFundId(), 'amount' => $this->amountPerGift($row, $gifts)], $saved),
                 'schedule' => (string) $first->getSchedule(),
                 'start'    => $start,
-                'end'      => DateTimeUtils::parseIsoDate($cutoff) > $last ? $last : $cutoff,
+                'end'      => $endDate,
             ], $saved);
             $writer->replace($groupKey, $this->writeInput($owner, $plan, $saved));
         });
@@ -258,6 +266,7 @@ final class PortalPledgeService
     /**
      * @param Pledge[] $saved the rows of a pledge being ended: it keeps their fiscal year, and their funds even when closed
      *
+     * @param array<string, mixed> $input
      * @return array{funds: array<int, array{fundId: int, amount: float}>, schedule: string, start: string, end: ?string, fyId: int, last: ?string, gifts: int}
      */
     private function plan(array $input, array $saved = []): array
@@ -331,6 +340,7 @@ final class PortalPledgeService
      * comment the office entered.
      *
      * @param ?Pledge[] $saved the rows of the pledge being changed
+     * @param array<string, mixed> $plan
      */
     private function writeInput(string $owner, array $plan, ?array $saved = null): PledgeGroupInput
     {
@@ -460,6 +470,8 @@ final class PortalPledgeService
 
     /**
      * One pledge per owner, fund and fiscal year (D13): the page offers Edit instead.
+     *
+     * @param array<string, mixed> $plan
      */
     private function refuseSecondPledge(string $owner, array $plan, ?string $exceptGroupKey, ConnectionInterface $con): void
     {
@@ -620,6 +632,9 @@ final class PortalPledgeService
         return self::withoutProgressKeys($card);
     }
 
+    /**
+     * @param array<string, mixed> $card
+     */
     private static function withoutProgressKeys(array $card): array
     {
         $card['lines'] = array_map(static function (array $line): array {

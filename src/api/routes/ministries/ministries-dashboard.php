@@ -14,6 +14,7 @@ use ChurchCRM\model\ChurchCRM\VolunteerSchedule;
 use ChurchCRM\model\ChurchCRM\VolunteerScheduleQuery;
 use ChurchCRM\model\ChurchCRM\VolunteerSwap;
 use ChurchCRM\model\ChurchCRM\VolunteerTeamQuery;
+use ChurchCRM\Slim\Middleware\ReadOnlySessionMiddleware;
 use ChurchCRM\Volunteer\Service\VolunteerAssignmentService;
 use ChurchCRM\Volunteer\Service\VolunteerAuthorizationService;
 use ChurchCRM\Volunteer\Service\VolunteerScheduleService;
@@ -47,7 +48,7 @@ use Slim\Routing\RouteCollectorProxy;
  * to be trusted.
  */
 $app->group('/ministries', function (RouteCollectorProxy $group): void {
-    $group->get('/dashboard', 'getVolunteerDashboard');
+    $group->get('/dashboard', 'getVolunteerDashboard')->add(ReadOnlySessionMiddleware::class);
 })->add(VolunteerCoordinatorRoleAuthMiddleware::class);
 
 /** Default window, per §3.3.2's `?days=28`. */
@@ -385,7 +386,7 @@ function volunteerDashboardContext(
         'occurrenceStatus' => $occurrence->getStatus(),
         'eventId' => $occurrence->getEventId() === null ? null : (int) $occurrence->getEventId(),
         'scheduleId' => $schedule === null ? null : (int) $schedule->getId(),
-        'scheduleName' => $schedule === null ? null : $schedule->getName(),
+        'scheduleName' => $schedule?->getName(),
         'ministryId' => $ministryId,
         'ministryName' => $ministryId === null ? null : ($ministryNames[$ministryId] ?? null),
         'teamId' => $teamId,
@@ -463,7 +464,7 @@ function volunteerDashboardFailedNotifications(array $occurrenceIds): int
         return 0;
     }
 
-    $assignmentIds = array_map('intval', VolunteerAssignmentQuery::create()
+    $assignmentIds = array_map(intval(...), VolunteerAssignmentQuery::create()
         ->filterByOccurrenceId($occurrenceIds, Criteria::IN)
         ->select(['Id'])
         ->find()
@@ -521,7 +522,7 @@ function volunteerDashboardActiveOnly(array $occurrenceIds): array
         return [];
     }
 
-    return array_map('intval', VolunteerOccurrenceQuery::create()
+    return array_map(intval(...), VolunteerOccurrenceQuery::create()
         ->filterById($occurrenceIds, Criteria::IN)
         ->useScheduleQuery()
             ->useMinistryQuery()

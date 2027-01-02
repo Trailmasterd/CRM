@@ -18,15 +18,49 @@ describe("Admin - Church Information Page", () => {
         cy.contains("Display Preview").should("be.visible");
     });
 
-    it("should have required fields marked", () => {
+    it("marks all eight identity, contact and location fields required, with country first", () => {
         cy.visit("admin/system/church-info");
 
-        cy.get("#sChurchName").should("have.attr", "required");
-        cy.get("#sChurchPhone").should("have.attr", "required");
-        cy.get("#sChurchEmail").should("have.attr", "required");
-        cy.get("#sChurchAddress").should("have.attr", "required");
-        cy.get("#sChurchCity").should("have.attr", "required");
-        cy.get("#sChurchZip").should("have.attr", "required");
+        [
+            "#sChurchName",
+            "#sChurchPhone",
+            "#sChurchEmail",
+            "#sChurchAddress",
+            "#sChurchCountry",
+            "#sChurchCity",
+            "#sChurchZip",
+        ].forEach((selector) => {
+            cy.get(selector).should("have.attr", "required");
+        });
+        // The state field is built once the country dropdown loads.
+        cy.get("#sChurchCountry", { timeout: 10000 }).siblings(".ts-wrapper").should("exist");
+        cy.get("#sChurchState", { timeout: 10000 }).should("have.attr", "required");
+
+        // Country drives the state list and labels, so it comes before
+        // city, state and postal code.
+        cy.get("#sChurchCountry").then(($country) => {
+            const country = $country[0];
+            ["#sChurchCity", "#sChurchStateContainer", "#sChurchZip"].forEach((selector) => {
+                const el = Cypress.$(selector)[0];
+                expect(
+                    country.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+                    `country before ${selector}`,
+                ).to.not.eq(0);
+            });
+        });
+    });
+
+    it("follows the country for state and postal code labels, keeping the required asterisk", () => {
+        cy.visit("admin/system/church-info");
+        cy.get("#sChurchCountry", { timeout: 10000 }).siblings(".ts-wrapper").should("exist");
+
+        cy.tomSelectByValue("#sChurchCountry", "CA");
+        cy.get("#sChurchStateLabel").should("contain.text", "Province").and("contain.text", "*");
+        cy.get("#sChurchZipLabel").should("contain.text", "Postal Code").and("contain.text", "*");
+
+        cy.tomSelectByValue("#sChurchCountry", "US");
+        cy.get("#sChurchStateLabel").should("contain.text", "State").and("contain.text", "*");
+        cy.get("#sChurchZipLabel").should("contain.text", "ZIP Code").and("contain.text", "*");
     });
 
     it("should display all church identity and contact fields", () => {
@@ -164,17 +198,30 @@ describe("Admin - Church Information Page", () => {
         cy.get("#sChurchName").should("have.attr", "required");
     });
 
-    it("should prevent saving when required address is empty", () => {
+    it("names every missing field when a save is blocked", () => {
         cy.visit("admin/system/church-info");
 
-        cy.get("#sChurchName").clear().type("Test Church");
-        cy.get("#sChurchPhone").clear().type("(555) 123-4567");
-        cy.get("#sChurchEmail").clear().type("test@example.com");
-
+        cy.get("#sChurchName").clear();
+        cy.get("#sChurchPhone").clear();
         cy.get("#sChurchAddress").clear();
         cy.get("#church-info-form").submit();
 
-        cy.get("#sChurchAddress").should("have.attr", "required");
+        cy.contains("Please fill in the required fields: Church Name, Phone Number, Street Address.").should(
+            "be.visible",
+        );
+        ["#sChurchName", "#sChurchPhone", "#sChurchAddress"].forEach((selector) => {
+            cy.get(selector).should("have.class", "is-invalid");
+        });
+    });
+
+    it("rejects an invalid email address", () => {
+        cy.visit("admin/system/church-info");
+
+        cy.get("#sChurchEmail").clear().type("not-an-email");
+        cy.get("#church-info-form").submit();
+
+        cy.contains("Email address is not valid.").should("be.visible");
+        cy.get("#sChurchEmail").should("have.class", "is-invalid");
     });
 
     it("should refuse a save without a valid CSRF token", () => {
@@ -627,6 +674,63 @@ describe("Admin - Church Information Page", () => {
             cy.get("#generate-coordinates-help")
                 .should("have.class", "text-warning")
                 .and("contain", "Address changed since coordinates were last set");
+        });
+
+        describe("422 validation re-render (#14562)", () => {
+            let prevName;
+            let prevLat;
+            let prevLng;
+
+            afterEach(() => {
+                if (prevName !== undefined) {
+                    cy.restoreSystemConfig("sChurchName", prevName);
+                }
+                if (prevLat !== undefined) {
+                    cy.restoreSystemConfig("iChurchLatitude", prevLat);
+                }
+                if (prevLng !== undefined) {
+                    cy.restoreSystemConfig("iChurchLongitude", prevLng);
+                }
+            });
+
+            it("keeps blank coordinates empty and preserves setup actions on 422 validation failure (#14562)", () => {
+                cy.getSystemConfig("sChurchName").then((v) => {
+                    prevName = v;
+                });
+                cy.getSystemConfig("iChurchLatitude").then((v) => {
+                    prevLat = v;
+                });
+                cy.getSystemConfig("iChurchLongitude").then((v) => {
+                    prevLng = v;
+                });
+
+                cy.setSystemConfig("sChurchName", "");
+                cy.setSystemConfig("iChurchLatitude", "");
+                cy.setSystemConfig("iChurchLongitude", "");
+
+                cy.intercept("POST", "**/admin/system/church-info").as("submitChurchInfo");
+                cy.visit("admin/system/church-info");
+                cy.get("#sChurchState").siblings(".ts-wrapper").should("exist");
+
+                cy.get("#sChurchName").clear().type("Grace Community Church");
+                cy.get("#sChurchAddress").clear().type("123 Main St");
+                cy.get("#sChurchCity").clear().type("Springfield");
+                cy.tomSelectByValue("#sChurchState", "IL");
+                cy.get("#sChurchZip").clear().type("62701");
+                cy.get("#sChurchPhone").clear().type("555-0100");
+                cy.get("#sChurchEmail").clear().type("not-an-email");
+                cy.get("#iChurchLatitude").clear();
+                cy.get("#iChurchLongitude").clear();
+
+                // Native submit() skips the client validation, so the server 422 re-render path is exercised.
+                cy.get("#church-info-form").then(($form) => $form[0].submit());
+                cy.wait("@submitChurchInfo").its("response.statusCode").should("eq", 422);
+
+                cy.get("#iChurchLatitude").should("have.value", "");
+                cy.get("#iChurchLongitude").should("have.value", "");
+                cy.get("#church-info-back-to-setup").should("be.visible");
+                cy.get("#church-info-setup-note").should("be.visible");
+            });
         });
     });
 });

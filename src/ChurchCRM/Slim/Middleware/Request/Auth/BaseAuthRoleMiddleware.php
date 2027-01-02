@@ -77,11 +77,12 @@ abstract class BaseAuthRoleMiddleware implements MiddlewareInterface
     {
         try {
             return [
-                'isAdmin' => (bool) $this->user->isAdmin(),
+                'isAdmin' => $this->user->isAdmin(),
                 'isFinance' => $this->user->isFinanceEnabled(),
                 'isEditRecords' => $this->user->isEditRecordsEnabled(),
                 'isDeleteRecords' => $this->user->isDeleteRecordsEnabled(),
                 'isManageGroups' => $this->user->isManageGroupsEnabled(),
+                'canManageSundaySchool' => $this->user->canManageSundaySchool(),
                 'isManageFundraisers' => $this->user->isManageFundraisersEnabled(),
                 'isNotes' => $this->user->isNotesEnabled(),
                 'isEmail' => $this->user->isEmailEnabled(),

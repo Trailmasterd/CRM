@@ -4,6 +4,7 @@ use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 
 use ChurchCRM\Utils\InputUtils;
+use ChurchCRM\Utils\PhpCurl;
 require SystemURLs::getDocumentRoot() . '/Include/Header.php';
 
 /**
@@ -18,6 +19,8 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
 
 /**
  * Render a plugin card with inline settings.
+ *
+ * @param array<string, mixed> $plugin
  */
 function renderPluginCard(array $plugin, string $rootPath, string $nonce): void {
     $pluginId = htmlspecialchars($plugin['id']);
@@ -30,7 +33,6 @@ function renderPluginCard(array $plugin, string $rootPath, string $nonce): void 
     // Verification, risk, quarantine state surfaced by PluginManager.
     $isCommunity = ($plugin['type'] ?? 'community') === 'community';
     $isVerified = !empty($plugin['verified']);
-    $verificationSource = $plugin['verificationSource'] ?? 'unknown';
     $verificationReason = $plugin['verificationReason'] ?? null;
     $isQuarantined = !empty($plugin['quarantined']);
     $quarantineReason = $plugin['quarantineReason'] ?? null;
@@ -212,6 +214,11 @@ function renderPluginCard(array $plugin, string $rootPath, string $nonce): void 
             <?php if ($hasSettings): ?>
                 <hr>
                 <form class="plugin-settings-form" data-plugin-id="<?= $pluginId ?>">
+                    <?php if (($plugin['id'] ?? '') === 'external-backup' && !PhpCurl::available()): ?>
+                        <div class="alert alert-warning" role="alert" id="external-backup-curl-required">
+                            <?= htmlspecialchars(PhpCurl::requiredMessage(), ENT_QUOTES, 'UTF-8') ?>
+                        </div>
+                    <?php endif; ?>
                     <?php foreach ($plugin['settings'] as $setting): 
                         $settingKey = htmlspecialchars($setting['key'] ?? '');
                         $settingLabel = htmlspecialchars($setting['label'] ?? $settingKey);
@@ -276,7 +283,7 @@ function renderPluginCard(array $plugin, string $rootPath, string $nonce): void 
                                     <?php endforeach; ?>
                                 </select>
                             <?php elseif ($settingType === 'multiselect' && !empty($setting['options'])): ?>
-                                <?php $selectedValues = !empty($settingValue) ? array_map('trim', explode(',', $settingValue)) : []; ?>
+                                <?php $selectedValues = !empty($settingValue) ? array_map(trim(...), explode(',', $settingValue)) : []; ?>
                                 <select class="form-select plugin-setting"
                                         id="<?= $pluginId ?>-<?= $settingKey ?>"
                                         data-setting-key="<?= $settingKey ?>"
@@ -295,7 +302,7 @@ function renderPluginCard(array $plugin, string $rootPath, string $nonce): void 
                             <?php elseif ($settingType === 'checkboxes' && !empty($setting['options'])): ?>
                                 <?php
                                     $defaultValues = (!empty($setting['default']) && is_array($setting['default'])) ? $setting['default'] : [];
-                                    $selectedValues = !empty($settingValue) ? array_map('trim', explode(',', $settingValue)) : $defaultValues;
+                                    $selectedValues = !empty($settingValue) ? array_map(trim(...), explode(',', $settingValue)) : $defaultValues;
                                 ?>
                                 <div class="d-flex flex-wrap gap-3 mt-1">
                                     <?php foreach ($setting['options'] as $idx => $opt):

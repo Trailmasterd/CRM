@@ -9,6 +9,7 @@ use ChurchCRM\dto\Photo;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\model\ChurchCRM\Family;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
+use ChurchCRM\model\ChurchCRM\Group;
 use ChurchCRM\model\ChurchCRM\ListOptionQuery;
 use ChurchCRM\model\ChurchCRM\GroupQuery;
 use ChurchCRM\model\ChurchCRM\Map\PersonTableMap;
@@ -23,6 +24,7 @@ use ChurchCRM\Portal\Auth\EmailChangeChannel;
 use ChurchCRM\Portal\Auth\SignInEmailPolicy;
 use ChurchCRM\Utils\EmailAddress;
 use ChurchCRM\Utils\LoggerUtils;
+use ChurchCRM\Utils\SurnameUtils;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Propel;
 
@@ -47,20 +49,23 @@ class PersonService
             return self::$loginDeletionBlockedReasons = [];
         }
 
-        $personIds = array_map('intval', UserQuery::create()->select('PersonId')->find()->toArray());
+        $personIds = array_map(intval(...), UserQuery::create()->select('PersonId')->find()->toArray());
         $currentUser = AuthenticationManager::getCurrentUser();
         $currentId = (int) $currentUser->getId();
         $isAdmin = $currentUser->isAdmin();
         // The signed-in administrator is always another signed-in-capable administrator for everyone else.
-        $othersAreSafe = $isAdmin && $currentUser->getAdmin() && $currentUser->canSignIn();
+        $othersAreSafe = $isAdmin && $currentUser->canSignIn();
 
         $reasons = [];
         $userService = new UserService();
+        $owner = (new OwnerService())->current();
         foreach ($personIds as $personId) {
             if ($personId === $currentId) {
                 $reasons[$personId] = gettext("Can't delete yourself");
             } elseif (!$isAdmin) {
                 $reasons[$personId] = gettext('Only an administrator can delete a person who has a login.');
+            } elseif ($personId === (int) $owner?->getId()) {
+                $reasons[$personId] = OwnerService::protectedReason($owner, $currentUser);
             } elseif (!$othersAreSafe && $userService->isLastAdmin($personId)) {
                 $reasons[$personId] = gettext('The last administrator cannot be deleted.');
             }
@@ -86,7 +91,9 @@ class PersonService
             ->find()
             ->getData();
         if ($selfRegisteredFamilyIds !== []) {
-            $query->filterByFamId($selfRegisteredFamilyIds, Criteria::NOT_IN);
+            $query->filterByFamId(null, Criteria::ISNULL)
+                ->_or()
+                ->filterByFamId($selfRegisteredFamilyIds, Criteria::NOT_IN);
         }
 
         return $query;
@@ -161,7 +168,7 @@ class PersonService
 
         // Step 3: Batch-load all needed Group rows (single query — avoids N+1 on getGroup() calls).
         $groupMap = [];
-        if (!empty($allGroupIds)) {
+        if ($allGroupIds !== []) {
             $groups = GroupQuery::create()->findPks(array_keys($allGroupIds));
             foreach ($groups as $g) {
                 $groupMap[$g->getId()] = $g;
@@ -176,9 +183,7 @@ class PersonService
                 if ($group !== null) {
                     $listId = $group->getRoleListId();
                     $optionId = $membership->getRoleId();
-                    if (!isset($roleLookupsNeeded[$listId])) {
-                        $roleLookupsNeeded[$listId] = [];
-                    }
+                    $roleLookupsNeeded[$listId] ??= [];
                     $roleLookupsNeeded[$listId][$optionId] = true;
                 }
             }
@@ -186,7 +191,7 @@ class PersonService
 
         // Batch-load all ListOption rows needed for role names: [listId][optionId] => optionName
         $roleNameMap = [];
-        if (!empty($roleLookupsNeeded)) {
+        if ($roleLookupsNeeded !== []) {
             foreach ($roleLookupsNeeded as $listId => $optionIds) {
                 $optionIdArray = array_keys($optionIds);
                 $roles = ListOptionQuery::create()
@@ -194,9 +199,7 @@ class PersonService
                     ->filterByOptionId($optionIdArray)
                     ->find();
 
-                if (!isset($roleNameMap[$listId])) {
-                    $roleNameMap[$listId] = [];
-                }
+                $roleNameMap[$listId] ??= [];
                 foreach ($roles as $role) {
                     $roleNameMap[$listId][$role->getOptionId()] = $role->getOptionName();
                 }
@@ -251,7 +254,7 @@ class PersonService
             return [];
         }
         $query = RecordPropertyQuery::create()->filterByPropertyId($propId);
-        if (!empty($personIds)) {
+        if ($personIds !== []) {
             $query->filterByRecordId($personIds);
         }
         $set = [];
@@ -284,7 +287,6 @@ class PersonService
 
         $persons = PersonQuery::create()->filterByActive()
             ->filterByFamId(null, Criteria::ISNOTNULL)
-            ->filterByFamId(0, Criteria::NOT_EQUAL)
             ->leftJoinWithFamily()
             ->useQuery('Family')
                 ->filterByDateDeactivated(null)
@@ -343,7 +345,7 @@ class PersonService
      * @param \ChurchCRM\model\ChurchCRM\Group $group The Group object (already loaded by GroupMiddleware)
      * @return array{emails: string[], byRole: array<string, string[]>, recipients: list<array{personId: int, familyId: null, name: string, email: string}>}
      */
-    public function getGroupMailingEmails(\ChurchCRM\model\ChurchCRM\Group $group): array
+    public function getGroupMailingEmails(Group $group): array
     {
         $groupId = (int) $group->getId();
         $memberships = Person2group2roleP2g2rQuery::create()
@@ -425,7 +427,7 @@ class PersonService
         if ($hasClassification) {
             // Get family IDs that have persons with this classification
             $familyIds = PersonQuery::create()
-                ->filterByClsId((int) $classification)
+                ->filterByClsId($classification)
                 ->filterByFamId(null, Criteria::ISNOTNULL)
                 ->select(['FamId'])
                 ->distinct()
@@ -445,7 +447,7 @@ class PersonService
         $families = $familyQuery->orderByName()->find();
 
         // Build head of household roles array
-        $headRoles = array_filter(array_map('intval', explode(',', $dirRoleHead ?: '1')));
+        $headRoles = array_filter(array_map(intval(...), explode(',', $dirRoleHead ?: '1')));
         $spouseRole = max(0, (int) $dirRoleSpouse);
         if ($spouseRole > 0) {
             $headRoles[] = $spouseRole;
@@ -455,7 +457,6 @@ class PersonService
         $headPersons = PersonQuery::create()
             ->filterByFmrId($headRoles)
             ->filterByFamId(null, Criteria::ISNOTNULL)
-            ->filterByFamId(0, Criteria::NOT_EQUAL)
             ->orderByFamId()
             ->find();
 
@@ -513,7 +514,6 @@ class PersonService
             ->filterByFmrId(0)
             ->filterById(1, Criteria::NOT_EQUAL)
             ->filterByFamId(null, Criteria::ISNOTNULL)
-            ->filterByFamId(0, Criteria::NOT_EQUAL)
             ->count();
     }
 
@@ -569,6 +569,12 @@ class PersonService
             && (new UserService())->isLastSignInCapableAdmin((int) $person->getId())) {
             $errors['dateDeceased'] = gettext("Can't mark the only administrator who can sign in as deceased");
         }
+        if ($fields['isDeceased'] && $person !== null && !$person->isNew() && empty($person->getDateDeceased())) {
+            $ownerReason = OwnerService::statusRefusal((int) $person->getId(), $editor);
+            if ($ownerReason !== null) {
+                $errors['dateDeceased'] = $ownerReason;
+            }
+        }
 
         if ($fields['email'] !== '' && !EmailAddress::isValid($fields['email'])) {
             $errors['email'] = EmailAddress::validationMessage();
@@ -611,6 +617,7 @@ class PersonService
 
         $familyStatus = new FamilyStatusService();
         $wasActiveMember = null;
+        $markedDeceased = !$isNew && $fields['isDeceased'] && empty($person->getDateDeceased());
         if ($isNew) {
             $person = (new Person())
                 ->setDateEntered(date('YmdHis'))
@@ -629,6 +636,13 @@ class PersonService
                 $fields[$key] = '';
             }
         }
+
+        $isGuardian = !empty($fields['isGuardian']);
+        $isGuardianOriginal = array_key_exists('isGuardianOriginal', $fields)
+            ? !empty($fields['isGuardianOriginal'])
+            : ($isNew ? false : (bool) $person->getIsGuardian());
+        $guardianChanged = $isGuardian !== $isGuardianOriginal;
+        $oldFamilyId = $isNew ? 0 : (int) $person->getFamId();
 
         $birthYear = (int) $fields['birthYear'];
         $person
@@ -652,7 +666,7 @@ class PersonService
             ->setBirthYear($birthYear >= 1000 && $birthYear <= 9999 ? $birthYear : null)
             ->setBirthMonth((int) $fields['birthMonth'])
             ->setBirthDay((int) $fields['birthDay'])
-            ->setFamId($createFamily ? 0 : $familyId)
+            ->setFamId($familyId > 0 ? $familyId : null)
             ->setFmrId($familyRoleId)
             ->setClsId((int) $fields['classificationId'])
             ->setGradeId($fields['gradeId'])
@@ -679,7 +693,7 @@ class PersonService
         // The save and the sign-in changes it causes commit together, against the
         // address on record when the row is locked, not when the form was read.
         $emailPolicy = new SignInEmailPolicy();
-        $commitPerson = function () use ($person, $familyId, $isNew, $emailPolicy, $editor, $lockEnvelope, $envelopeToSave, $currentEnvelope, $createFamily, $fields): void {
+        $commitPerson = function () use ($person, $familyId, $isNew, $emailPolicy, $editor, $lockEnvelope, $envelopeToSave, $currentEnvelope, $createFamily, $fields, $isGuardian, $guardianChanged, $oldFamilyId): void {
             $connection = Propel::getWriteConnection(PersonTableMap::DATABASE_NAME);
             $envelopeOriginal = array_key_exists('envelopeOriginal', $fields) ? (int) $fields['envelopeOriginal'] : $currentEnvelope;
             $writesEnvelope = $editor->isFinanceEnabled() && ($isNew ? $envelopeToSave > 0 : $envelopeToSave !== $envelopeOriginal);
@@ -709,7 +723,7 @@ class PersonService
                     $family = (new Family())
                         ->setDirectoryHideAddress($hidden['address'])
                         ->setDirectoryHideHomePhone($hidden['homePhone'])
-                        ->setName($fields['lastName'])
+                        ->setName(SurnameUtils::familyName((string) $fields['lastName']))
                         ->setAddress1($fields['address1'])
                         ->setAddress2($fields['address2'])
                         ->setCity($fields['city'])
@@ -753,7 +767,32 @@ class PersonService
                 $oldEmail = $isNew
                     ? null
                     : (string) PersonQuery::create()->filterById($person->getId())->lockForUpdate()->select(['Email'])->findOne($connection);
+                $nextIsGuardian = null;
+                if ($isNew) {
+                    $person->setIsGuardian($isGuardian);
+                } else {
+                    $lockedGuardianRow = PersonQuery::create()
+                        ->filterById($person->getId())
+                        ->lockForUpdate()
+                        ->select(['FamId', 'IsGuardian'])
+                        ->findOne($connection);
+                    $lockedFamilyId = (int) ($lockedGuardianRow['FamId'] ?? $oldFamilyId);
+                    $targetFamilyId = $familyId > 0 ? $familyId : 0;
+                    if ($lockedFamilyId !== $targetFamilyId) {
+                        $nextIsGuardian = false;
+                    } elseif ($guardianChanged) {
+                        $nextIsGuardian = $isGuardian;
+                    }
+                }
                 $person->save($connection);
+                // per_IsGuardian is lazyLoad="true" with default false, so setIsGuardian(false) on an
+                // unloaded Person instance is treated as a no-op by Propel; write explicitly inside tx.
+                if (!$isNew && $nextIsGuardian !== null) {
+                    PersonQuery::create()
+                        ->filterById($person->getId())
+                        ->update(['IsGuardian' => $nextIsGuardian], $connection);
+                    $person->setIsGuardian($nextIsGuardian);
+                }
                 $person->reload(false, $connection);
                 $emailPolicy->recordChange($person, $oldEmail, EmailChangeChannel::STAFF, $editor);
                 $connection->commit();
@@ -770,6 +809,9 @@ class PersonService
             }
         };
         $commitPerson();
+        if ($markedDeceased) {
+            (new OwnerService())->notifyStatusChange((int) $person->getId(), $editor, true);
+        }
 
         $familyMessage = $wasActiveMember === null
             ? null
@@ -786,17 +828,25 @@ class PersonService
         $failedGroupIds = $this->addToGroups($personId, $groupIds);
 
         $customError = null;
+        $customFieldService = new CustomFieldService();
         try {
             if ($isNew) {
                 (new PersonCustom())->setPerId($personId)->save();
             }
-            (new CustomFieldService())->savePersonValues($personId, $customValues);
+            $customFieldService->savePersonValues($personId, $customValues);
         } catch (\InvalidArgumentException $e) {
             $customError = $e->getMessage();
         } catch (\Throwable $e) {
-            // A value the column cannot hold (for example a Money amount past DECIMAL(10,2)).
             LoggerUtils::getAppLogger()->error('Person custom field values could not be saved', ['personId' => $personId, 'exception' => $e]);
-            $customError = gettext('Changes not saved! Please correct and try again!');
+            $customError = gettext('The person record was saved. Please review your custom field changes and try again.');
+            try {
+                $unsavedFields = $customFieldService->getUnsavedPersonFieldNames($personId, $customValues);
+                if ($unsavedFields !== []) {
+                    $customError = sprintf(gettext('The person record was saved. Your changes to these custom fields still need to be saved (%s).'), implode(', ', $unsavedFields));
+                }
+            } catch (\Throwable $lookupError) {
+                LoggerUtils::getAppLogger()->warning('Unsaved person custom fields could not be identified', ['personId' => $personId, 'exception' => $lookupError]);
+            }
         }
 
         return ['person' => $person, 'familyMessage' => $familyMessage, 'failedGroupIds' => $failedGroupIds, 'customError' => $customError];

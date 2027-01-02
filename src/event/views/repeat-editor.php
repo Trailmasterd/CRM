@@ -1,9 +1,10 @@
 <?php
 
 use ChurchCRM\dto\SystemURLs;
+use ChurchCRM\Utils\DateTimeUtils;
 use ChurchCRM\Utils\InputUtils;
 
-$sRootPath = $sRootPath ?? SystemURLs::getRootPath();
+$sRootPath ??= SystemURLs::getRootPath();
 
 require_once SystemURLs::getDocumentRoot() . '/Include/QuillEditorHelper.php';
 require SystemURLs::getDocumentRoot() . '/Include/Header.php';
@@ -160,7 +161,7 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
                                 <?= ($defRecurType !== 'monthly') ? 'disabled' : '' ?>>
                                 <?php for ($d = 1; $d <= 31; $d++): ?>
                                     <option value="<?= $d ?>" <?= ($defRecurDOM === $d) ? 'selected' : '' ?>>
-                                        <?= date('jS', mktime(0, 0, 0, 1, $d, 2000)) ?>
+                                        <?= DateTimeUtils::formatDayOfMonth($d) ?>
                                     </option>
                                 <?php endfor; ?>
                             </select>
@@ -294,6 +295,7 @@ require SystemURLs::getDocumentRoot() . '/Include/Header.php';
     </div>
 </div>
 
+<script src="<?= SystemURLs::assetVersioned('/skin/v2/quill-editor.min.js') ?>"></script>
 <script src="<?= SystemURLs::assetVersioned('/skin/v2/repeat-event-editor.min.js') ?>"></script>
 
 <script nonce="<?= SystemURLs::getCSPNonce() ?>">

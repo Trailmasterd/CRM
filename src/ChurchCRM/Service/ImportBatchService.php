@@ -2,6 +2,9 @@
 
 namespace ChurchCRM\Service;
 
+use ChurchCRM\Authentication\AuthenticationManager;
+use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\model\ChurchCRM\DonationFundQuery;
 use ChurchCRM\model\ChurchCRM\EmailLogQuery;
 use ChurchCRM\model\ChurchCRM\EventAttendQuery;
@@ -14,19 +17,30 @@ use ChurchCRM\model\ChurchCRM\FundRaiserQuery;
 use ChurchCRM\model\ChurchCRM\GroupQuery;
 use ChurchCRM\model\ChurchCRM\ImportBatch;
 use ChurchCRM\model\ChurchCRM\ImportBatchQuery;
+use ChurchCRM\model\ChurchCRM\ImportBatchRestore;
+use ChurchCRM\model\ChurchCRM\ImportBatchRestoreQuery;
 use ChurchCRM\model\ChurchCRM\ListOptionQuery;
 use ChurchCRM\model\ChurchCRM\Map\ImportBatchTableMap;
+use ChurchCRM\model\ChurchCRM\Map\PersonTableMap;
 use ChurchCRM\model\ChurchCRM\NoteQuery;
 use ChurchCRM\model\ChurchCRM\Person2group2roleP2g2rQuery;
+use ChurchCRM\model\ChurchCRM\Person;
+use ChurchCRM\model\ChurchCRM\PersonCustomMasterQuery;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\model\ChurchCRM\PropertyQuery;
 use ChurchCRM\model\ChurchCRM\RecordPropertyQuery;
+use ChurchCRM\model\ChurchCRM\User;
 use ChurchCRM\model\ChurchCRM\UserQuery;
 use ChurchCRM\model\ChurchCRM\VolunteerScheduleQuery;
 use ChurchCRM\model\ChurchCRM\VolunteerTeamQuery;
+use ChurchCRM\Portal\Auth\EmailChangeChannel;
+use ChurchCRM\Portal\Auth\SignInEmailPolicy;
 use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\DateTimeUtils;
+use ChurchCRM\Utils\EmailAddress;
+use ChurchCRM\Utils\LoggerUtils;
+use ChurchCRM\Volunteer\Service\VolunteerAuthorizationService;
 use DomainException;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\ActiveQuery\ModelCriteria;
@@ -35,7 +49,7 @@ use Propel\Runtime\Propel;
 
 final class ImportBatchService
 {
-    public const MAX_REPORT_BYTES = 60000;
+    public const int MAX_REPORT_BYTES = 60000;
 
     public static function start(string $filename, ConnectionInterface $connection): int
     {
@@ -187,33 +201,52 @@ final class ImportBatchService
             'batch' => $batch,
             'confirmation' => $summary['confirmation'],
             'removable' => array_sum($summary['counts']) > 0,
+            'restorable' => self::restorablePeople($id, $connection),
             'rows' => $report['rows'] ?? null,
             'counts' => $counts,
             'giving' => $giving,
             'differences' => $differences,
             'skipped' => self::explain($report['skipped'] ?? []),
             'notes' => self::explain($report['notes'] ?? []),
-            'unusedValues' => array_values(array_filter((array) ($report['unusedValues'] ?? []), 'is_array')),
+            'updatedPeople' => self::updatedPeople((array) ($report['updatedPeople'] ?? []), $connection),
+            'updatedPeopleTotal' => (int) ($report['notes']['updated'] ?? count((array) ($report['updatedPeople'] ?? []))),
+            'unusedValues' => array_values(array_filter((array) ($report['unusedValues'] ?? []), is_array(...))),
             'unusedValuesTotal' => (int) ($report['unusedValuesTotal'] ?? count((array) ($report['unusedValues'] ?? []))),
             'families' => self::sampleFamilies($records, $connection),
             'attached' => $summary['attached'],
+            'blockers' => self::blockerDetailsOrSummary($records, $id, $connection),
         ];
     }
 
-    public function remove(int $id, string $confirmation): void
+    /**
+     * @return list<string> imported values that stay on existing people because the earlier value cannot be put back
+     */
+    public function remove(int $id, string $confirmation): array
     {
         $connection = Propel::getWriteConnection(ImportBatchTableMap::DATABASE_NAME);
         // Read before the transaction opens, so its snapshot starts after the person locks wait.
-        $people = array_map('intval', PersonQuery::create()->filterByImportBatchId($id)->select(['Id'])->find($connection)->toArray());
-        [$photos, $groupPropertyTables] = $connection->transaction(function () use ($id, $confirmation, $connection, $people): array {
+        $people = array_map(intval(...), PersonQuery::create()->filterByImportBatchId($id)->select(['Id'])->find($connection)->toArray());
+        // An import writes its snapshots once, so they can also be read here.
+        $updates = [];
+        foreach (ImportBatchRestoreQuery::create()->filterByBatchId($id)->orderByPersonId()->find($connection) as $snapshot) {
+            $updates[(int) $snapshot->getPersonId()] = json_decode($snapshot->getSnapshot(), true, 512, JSON_THROW_ON_ERROR);
+        }
+        $restoresEnvelopes = EnvelopeService::importLocksEnvelopeSettings(
+            AuthenticationManager::getCurrentUser()->isFinanceEnabled(),
+            array_any($updates, static fn (array $changes): bool => isset($changes['person']['per_Envelope'])),
+        );
+        [$photos, $groupPropertyTables, $kept] = $connection->transaction(function () use ($id, $confirmation, $connection, $people, $updates, $restoresEnvelopes): array {
+            if ($restoresEnvelopes) {
+                EnvelopeService::lockEnvelopeSettings($connection);
+            }
             $batch = ImportBatchQuery::create()->filterById($id)->lockForUpdate()->findOne($connection);
             if ($batch === null) {
-                return [[], []];
+                return [[], [], []];
             }
             // Removing the batch's payments records them in finance history: its families, then its
             // people with the acting person, before the rest (FinanceAuditService::lockActor() has the order).
             FamilyQuery::create()->filterByImportBatchId($id)->orderById()->lockForUpdate()->select(['Id'])->find($connection);
-            PersonDeletionService::lockPeople([...$people, FinanceAuditService::currentActorId()], $connection);
+            PersonDeletionService::lockPeople([...$people, ...array_keys($updates), FinanceAuditService::currentActorId()], $connection);
             FinanceAuditService::lockActor(null, $connection);
 
             $records = self::records($id, $connection, lock: true);
@@ -222,6 +255,7 @@ final class ImportBatchService
             }
 
             self::assertIndependent($records, $id, $connection);
+            $kept = self::restoreUpdatedPeople($updates, $connection);
             $photos = [];
             $groupPropertyTables = [];
             $groupService = new GroupService();
@@ -253,7 +287,7 @@ final class ImportBatchService
             }
             $batch->delete($connection);
 
-            return [$photos, $groupPropertyTables];
+            return [$photos, $groupPropertyTables, $kept];
         });
 
         // DROP TABLE implicitly commits on MySQL and MariaDB.
@@ -263,6 +297,186 @@ final class ImportBatchService
         foreach ($photos as $photo) {
             $photo?->delete();
         }
+
+        return $kept;
+    }
+
+    private static function restorablePeople(int $id, ConnectionInterface $connection): int
+    {
+        $personIds = ImportBatchRestoreQuery::create()->filterByBatchId($id)->select(['PersonId'])->find($connection)->toArray();
+
+        return $personIds === [] ? 0 : PersonQuery::create()->filterById($personIds)->count($connection);
+    }
+
+    /**
+     * A person's saved values an import can change: their record, custom fields and the given property values.
+     * Locks them, so it reads the latest values and nobody else can change them before the transaction ends.
+     *
+     * @param int[] $propertyIds
+     * @return array{person: array<string, mixed>, custom: array<string, mixed>, properties: array<int, string>}
+     */
+    public static function personState(int $personId, array $propertyIds, ConnectionInterface $connection): array
+    {
+        $fetch = static function (string $sql) use ($connection, $personId): array {
+            $statement = $connection->prepare($sql);
+            $statement->execute([$personId]);
+
+            return $statement->fetch(\PDO::FETCH_ASSOC) ?: [];
+        };
+        $person = $fetch('SELECT * FROM `person_per` WHERE `per_ID` = ? FOR UPDATE');
+        $custom = $fetch('SELECT * FROM `person_custom` WHERE `per_ID` = ? FOR UPDATE');
+        unset($custom['per_ID']);
+        $properties = [];
+        if ($propertyIds !== []) {
+            $rows = RecordPropertyQuery::create()->filterByRecordId($personId)->filterByPropertyId($propertyIds)
+                ->lockForUpdate()->select(['PropertyId', 'PropertyValue'])->find($connection);
+            foreach ($rows as $row) {
+                $properties[(int) $row['PropertyId']] = (string) $row['PropertyValue'];
+            }
+        }
+
+        return ['person' => $person, 'custom' => $custom, 'properties' => $properties];
+    }
+
+    /**
+     * Keeps what the import changed on an existing person, as [before, after] pairs, so removing the batch can restore it.
+     *
+     * @param int[] $propertyIds
+     */
+    public static function recordUpdate(int $batchId, int $personId, array $before, array $propertyIds, ConnectionInterface $connection): void
+    {
+        $after = self::personState($personId, $propertyIds, $connection);
+        $changes = ['person' => [], 'custom' => [], 'properties' => []];
+        foreach (['person', 'custom'] as $section) {
+            foreach ($after[$section] as $column => $now) {
+                // A person with no custom row yet had no values.
+                $value = $before[$section][$column] ?? null;
+                if ($value !== $now) {
+                    $changes[$section][$column] = [$value, $now];
+                }
+            }
+        }
+        foreach ($before['properties'] as $proId => $value) {
+            $now = $after['properties'][$proId] ?? null;
+            if ($now !== null && $value !== $now) {
+                $changes['properties'][$proId] = [$value, $now];
+            }
+        }
+        if ($changes === ['person' => [], 'custom' => [], 'properties' => []]) {
+            return;
+        }
+        $changes['fields'] = self::customFieldDefinitions(array_keys($changes['custom']), $connection);
+        (new ImportBatchRestore())
+            ->setBatchId($batchId)
+            ->setPersonId($personId)
+            ->setSnapshot(json_encode($changes, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE))
+            ->save($connection);
+    }
+
+    /**
+     * What each custom column holds. A new field can take the column name of a deleted one.
+     *
+     * @param string[] $columns
+     * @return array<string, array{string, int, ?int}>
+     */
+    private static function customFieldDefinitions(array $columns, ConnectionInterface $connection): array
+    {
+        $definitions = [];
+        if ($columns !== []) {
+            foreach (PersonCustomMasterQuery::create()->filterById($columns)->find($connection) as $field) {
+                $definitions[$field->getId()] = [$field->getName(), $field->getTypeId(), $field->getSpecial()];
+            }
+        }
+
+        return $definitions;
+    }
+
+    /**
+     * Puts back each value the import changed, unless someone has edited it since.
+     *
+     * @param array<int, array<string, array<int|string, mixed>>> $updates recorded changes by person id
+     * @return list<string> imported values that stay because the earlier value cannot be put back
+     */
+    private static function restoreUpdatedPeople(array $updates, ConnectionInterface $connection): array
+    {
+        $kept = [];
+        foreach ($updates as $personId => $changes) {
+            $person = PersonQuery::create()->filterById($personId)->lockForUpdate()->findOne($connection);
+            if ($person === null) {
+                continue;
+            }
+            $current = self::personState($personId, array_keys($changes['properties']), $connection);
+            $refusals = [];
+            $oldEmail = (string) $person->getEmail();
+            foreach ($changes['person'] as $column => [$old, $imported]) {
+                if (!array_key_exists($column, $current['person']) || $current['person'][$column] !== $imported) {
+                    continue;
+                }
+                $refusal = self::restoreRefusal($person, $column, $old, $connection);
+                if ($refusal === null) {
+                    $person->setByName($column, $old, PersonTableMap::TYPE_FIELDNAME);
+                } else {
+                    $refusals[] = $refusal;
+                }
+            }
+            if ($person->isModified()) {
+                $person->save($connection);
+                (new SignInEmailPolicy())->recordChange($person, $oldEmail, EmailChangeChannel::IMPORT, AuthenticationManager::getCurrentUser());
+            }
+            $custom = [];
+            $definitions = self::customFieldDefinitions(array_keys($changes['custom']), $connection);
+            foreach ($changes['custom'] as $column => [$old, $imported]) {
+                if (!array_key_exists($column, $current['custom']) || $current['custom'][$column] !== $imported) {
+                    continue;
+                }
+                if (isset($definitions[$column]) && $definitions[$column] === ($changes['fields'][$column] ?? null)) {
+                    $custom[$column] = $old;
+                } else {
+                    $refusals[] = gettext('A custom field was changed or replaced after the import.');
+                }
+            }
+            (new CustomFieldService())->restorePersonColumns($personId, $custom, $connection);
+            foreach ($changes['properties'] as $proId => [$old, $imported]) {
+                if (($current['properties'][(int) $proId] ?? null) === $imported) {
+                    RecordPropertyQuery::create()->filterByPropertyId((int) $proId)->filterByRecordId($personId)->update(['PropertyValue' => $old], $connection);
+                }
+            }
+            foreach (array_unique($refusals) as $refusal) {
+                $kept[] = $person->getFullName() . ': ' . $refusal;
+            }
+        }
+
+        return $kept;
+    }
+
+    /**
+     * Why the earlier value may not go back on this person, or null when it may. The same rules as the import's own write.
+     */
+    private static function restoreRefusal(Person $person, string $column, mixed $old, ConnectionInterface $connection): ?string
+    {
+        if ($column === 'per_Email' || $column === 'per_WorkEmail') {
+            if (trim((string) $old) !== '' && !EmailAddress::isValid((string) $old)) {
+                return gettext('The earlier email address is not valid.');
+            }
+
+            return $column === 'per_Email'
+                ? (new SignInEmailPolicy())->changeRefusal($person, $old, AuthenticationManager::getCurrentUser())
+                : null;
+        }
+        if ($column === 'per_Envelope') {
+            if (!AuthenticationManager::getCurrentUser()->isFinanceEnabled()) {
+                return gettext('Only someone with Finance permission can change an envelope number.');
+            }
+            if (EnvelopeService::personEnvelopesEnabled()) {
+                try {
+                    EnvelopeService::guardPerson((int) $person->getId(), (int) $old, $connection);
+                } catch (\InvalidArgumentException) {
+                    return gettext('The earlier envelope number is now assigned to someone else.');
+                }
+            }
+        }
+
+        return null;
     }
 
     public static function labels(): array
@@ -334,6 +548,23 @@ final class ImportBatchService
         ], array_slice($families, 0, 5));
     }
 
+    private static function updatedPeople(array $entries, ConnectionInterface $connection): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map(intval(...), $entries), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        return array_map(
+            static fn ($person): array => [
+                'name' => $person->getFullName(),
+                'url' => $person->getViewURI(),
+                'deceased' => $person->isDeceased(),
+            ],
+            PersonQuery::create()->filterById($ids)->orderById()->find($connection)->getData()
+        );
+    }
+
     private static function queries(int $id): array
     {
         return [
@@ -401,6 +632,7 @@ final class ImportBatchService
      * A login is never part of an import. Custom field values have no batch id.
      * Person and family properties assigned outside the batch are deleted with their records.
      *
+     * @param array<string, mixed> $records
      * @return array{
      *     logins: list<array{personId: int, userName: string, personName: string}>,
      *     customPeople: list<array{0: int, 1: string}>,
@@ -494,128 +726,414 @@ final class ImportBatchService
         );
     }
 
+    /** Rows listed per blocker on the batch page; the total is always shown. */
+    private const int MAX_BLOCKER_ITEMS = 50;
+
     /**
+     * @param array<string, mixed> $records
      * @return list<string>
      */
     private static function blockers(array $records, int $id, ConnectionInterface $connection): array
+    {
+        $labels = [];
+        foreach (self::blockerChecks($records, $id) as $check) {
+            foreach ($check['queries']() as $query) {
+                if ($query->exists($connection)) {
+                    $labels[] = $check['type'] === 'fundraiser'
+                        ? sprintf($check['label'], implode(', ', $query->orderByTitle()->find($connection)->getColumnValues('Title')))
+                        : $check['label'];
+                    break;
+                }
+            }
+        }
+
+        return $labels;
+    }
+
+    /**
+     * The record details only help a person find what blocks removal. If they cannot be loaded, the
+     * page still lists each kind of blocker, so the batch can be reviewed and confirmed.
+     *
+     * @param array<string, mixed> $records
+     */
+    private static function blockerDetailsOrSummary(array $records, int $id, ConnectionInterface $connection): array
+    {
+        try {
+            return self::blockerDetails($records, $id, $connection);
+        } catch (\Throwable $e) {
+            LoggerUtils::getAppLogger()->warning('Import batch blocker details could not be loaded', ['batchId' => $id, 'exception' => $e]);
+        }
+
+        $summary = [];
+        foreach (self::blockerChecks($records, $id) as $check) {
+            foreach ($check['queries']() as $query) {
+                if ($query->exists($connection)) {
+                    $summary[$check['label']] = self::blockerWithoutItems($check, gettext('The record details could not be loaded.'));
+                    break;
+                }
+            }
+        }
+
+        return ['records' => array_values($summary), 'batches' => []];
+    }
+
+    /**
+     * A blocker shown by kind only: no record names, counts or links.
+     *
+     * @param array{type: string, label: string} $check
+     */
+    private static function blockerWithoutItems(array $check, string $help): array
+    {
+        return [
+            'label' => $check['type'] === 'fundraiser' ? gettext('fundraisers that use these funds') : $check['label'],
+            'items' => [],
+            'total' => 0,
+            'help' => $help,
+        ];
+    }
+
+    /**
+     * What stops this batch being removed, as records a person can open.
+     *
+     * @param array<string, mixed> $records
+     * @return array{
+     *     records: list<array{label: string, items: list<array{name: string, url: string}>, total: int, help: ?string}>,
+     *     batches: list<array{name: string, url: string}>
+     * }
+     */
+    private static function blockerDetails(array $records, int $id, ConnectionInterface $connection): array
+    {
+        $details = [];
+        $batchIds = [];
+        // The page is for administrators, who do not all have Finance access.
+        $currentUser = AuthenticationManager::getCurrentUser();
+        $canSeeGiving = $currentUser->isFinanceEnabled();
+        $givingHelp = gettext('Ask someone with Finance permission to open these records.');
+        // Each kind of record follows the gate of the page it links to.
+        $denied = array_filter([
+            'gift' => $canSeeGiving ? null : $givingHelp,
+            'event' => $currentUser->canViewEvents() ? null : gettext('Ask someone with access to Events to open these records.'),
+            'audience' => $currentUser->canViewEvents() ? null : gettext('Ask someone with access to Events to open these records.'),
+            'eventType' => $currentUser->canManageEvents() ? null : gettext('Ask someone with Add Event permission to open these records.'),
+            'group' => $currentUser->isManageGroupsEnabled() ? null : gettext('Ask someone with Manage Groups permission to open these records.'),
+            'fundraiser' => SystemConfig::getBooleanValue('bEnabledFundraiser') && $currentUser->isManageFundraisersEnabled()
+                ? null
+                : gettext('Ask someone with access to Fundraisers to open these records.'),
+        ]);
+        $ministryHelp = gettext('Ask someone with access to these ministries to open these records.');
+        if (!$currentUser->isVolunteerCoordinatorEnabled()) {
+            $denied['ministry'] = $ministryHelp;
+        }
+        // Several rows can stand for one record: fund splits of a gift, or one event with several groups.
+        $identity = ['gift' => 'GroupKey', 'audience' => 'EventId'];
+        foreach (self::blockerChecks($records, $id) as $check) {
+            $type = $check['type'];
+            $rows = [];
+            $keys = [];
+            $total = 0;
+            $withheld = 0;
+            $exists = false;
+            foreach ($check['queries']() as $query) {
+                if (isset($denied[$type])) {
+                    $exists = $exists || $query->exists($connection);
+
+                    continue;
+                }
+                // A batch link says what the batch holds, so only records this user may see name one.
+                if ($check['fromImports']) {
+                    foreach ((clone $query)->select(['ImportBatchId'])->distinct()->find($connection) as $value) {
+                        $batchId = (int) (is_array($value) ? $value['ImportBatchId'] : $value);
+                        if ($batchId > 0) {
+                            $batchIds[$batchId] = $batchId;
+                        }
+                    }
+                }
+                if (isset($identity[$type])) {
+                    $column = $identity[$type];
+                    $total += (clone $query)->select([$column])->distinct()->count($connection);
+                    array_push($keys, ...(clone $query)->select([$column])->distinct()->limit(self::MAX_BLOCKER_ITEMS)->find($connection)->getData());
+
+                    continue;
+                }
+                if ($type === 'ministry') {
+                    $all = (clone $query)->count($connection);
+                    $query = self::limitToManagedTeams($query, $currentUser);
+                    $withheld += $all - (clone $query)->count($connection);
+                }
+                $total += (clone $query)->count($connection);
+                array_push($rows, ...$query->limit(self::MAX_BLOCKER_ITEMS)->find($connection)->getData());
+            }
+            if (isset($denied[$type])) {
+                if ($exists) {
+                    $details[] = self::blockerWithoutItems($check, $denied[$type]);
+                }
+
+                continue;
+            }
+            if ($keys !== []) {
+                $shown = array_slice(array_values(array_unique($keys)), 0, self::MAX_BLOCKER_ITEMS);
+                $rows = match ($type) {
+                    'gift' => PledgeQuery::create()->filterByGroupKey($shown)->find($connection)->getData(),
+                    'audience' => EventAudienceQuery::create()->filterByEventId($shown)->find($connection)->getData(),
+                };
+            }
+            if ($total === 0) {
+                if ($withheld > 0) {
+                    $details[] = self::blockerWithoutItems($check, $ministryHelp);
+                }
+
+                continue;
+            }
+            $items = self::blockerItems($type, $rows, $connection, $currentUser);
+            $details[] = [
+                'label' => $type === 'fundraiser'
+                    ? sprintf($check['label'], implode(', ', array_column($items, 'name')))
+                    : $check['label'],
+                'items' => $items,
+                'total' => $total,
+                'help' => match (true) {
+                    $withheld > 0 => $ministryHelp,
+                    $type === 'email' => gettext('These emails are waiting to be sent or are being sent. Remove the batch after they have gone out. Emails that were already sent do not block removal.'),
+                    default => null,
+                },
+            ];
+        }
+
+        $depositIds = [];
+        foreach (['pledges', 'payments'] as $kind) {
+            foreach ($records[$kind] as $row) {
+                if ($row->getDepId()) {
+                    $depositIds[(int) $row->getDepId()] = (int) $row->getDepId();
+                }
+            }
+        }
+        if ($depositIds !== []) {
+            $details[] = [
+                'label' => gettext('deposits that hold payments from this import'),
+                'items' => $canSeeGiving ? array_values(array_map(static fn (int $depositId): array => [
+                    'name' => sprintf(gettext('Deposit #%d'), $depositId),
+                    'url' => SystemURLs::getRootPath() . '/finance/deposit/' . $depositId,
+                ], $depositIds)) : [],
+                'total' => $canSeeGiving ? count($depositIds) : 0,
+                'help' => $canSeeGiving ? gettext('Move the payments out of these deposits before removing the batch.') : $givingHelp,
+            ];
+        }
+
+        $batches = [];
+        if ($batchIds !== []) {
+            foreach (ImportBatchQuery::create()->filterById(array_values($batchIds))->orderById()->find($connection) as $batch) {
+                $batches[] = [
+                    'name' => $batch->getSourceFile() . ' (' . DateTimeUtils::formatDate($batch->getCreatedAt(), true) . ')',
+                    'url' => SystemURLs::getRootPath() . '/admin/import/batches/' . $batch->getId(),
+                ];
+            }
+        }
+
+        return ['records' => $details, 'batches' => $batches];
+    }
+
+    /**
+     * Narrows volunteer schedules or teams to the ones this user's ministry or team scope covers.
+     */
+    private static function limitToManagedTeams(ModelCriteria $query, User $user): ModelCriteria
+    {
+        $authorization = new VolunteerAuthorizationService();
+        if ($authorization->isGlobalManager($user)) {
+            return $query;
+        }
+        $teamIds = $authorization->getManagedTeamIds($user);
+
+        return $query instanceof VolunteerScheduleQuery ? $query->filterByTeamId($teamIds) : $query->filterById($teamIds);
+    }
+
+    /**
+     * One entry per kind of record that can hold a batch in place. Both the refusal message and the
+     * batch page read this list, so they cannot disagree.
+     *
+     * @param array<string, mixed> $records
+     * @return list<array{type: string, label: string, fromImports: bool, queries: \Closure}>
+     */
+    private static function blockerChecks(array $records, int $id): array
     {
         $familyIds = $records['families']->getPrimaryKeys(false);
         $personIds = $records['people']->getPrimaryKeys(false);
         $groupIds = $records['groups']->getPrimaryKeys(false);
         $fundIds = $records['funds']->getPrimaryKeys(false);
         $roleListIds = array_values(array_unique(array_column($records['group_roles']->getPrimaryKeys(false), 0)));
-        $blockers = [];
+        $checks = [];
+        $add = static function (string $type, string $label, bool $fromImports, \Closure ...$queries) use (&$checks): void {
+            $checks[] = [
+                'type' => $type,
+                'label' => $label,
+                'fromImports' => $fromImports,
+                'queries' => static fn (): array => array_map(static fn (\Closure $query): ModelCriteria => $query(), $queries),
+            ];
+        };
+        $gifts = static fn (string $type) => PledgeQuery::create()->filterByPledgeOrPayment($type);
 
         // Sent or failed email history cascades when a person or family is
         // deleted, but queued/sending composer emails are live work and block removal.
         if ($familyIds !== []) {
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(PersonQuery::create()->filterByFamId($familyIds), $id)->exists($connection),
-                gettext('people in these families')
-            );
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(PledgeQuery::create()->filterByFamId($familyIds)->filterByPledgeOrPayment('Pledge'), $id)->exists($connection),
-                gettext('pledges for these families')
-            );
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(PledgeQuery::create()->filterByFamId($familyIds)->filterByPledgeOrPayment('Payment'), $id)->exists($connection),
-                gettext('payments for these families')
-            );
-            self::recordBlocker(
-                $blockers,
-                EmailLogQuery::create()->filterByFamId($familyIds)->filterByStatus(['queued', 'sending'])->exists($connection),
-                gettext('queued emails for these families')
-            );
+            $add('person', gettext('people in these families'), true, static fn (): ModelCriteria => self::outsideBatch(PersonQuery::create()->filterByFamId($familyIds), $id));
+            $add('gift', gettext('pledges for these families'), true, static fn (): ModelCriteria => self::outsideBatch($gifts('Pledge')->filterByFamId($familyIds), $id));
+            $add('gift', gettext('payments for these families'), true, static fn (): ModelCriteria => self::outsideBatch($gifts('Payment')->filterByFamId($familyIds), $id));
+            $add('email', gettext('queued emails for these families'), false, static fn () => EmailLogQuery::create()->filterByFamId($familyIds)->filterByStatus(['queued', 'sending']));
         }
 
         if ($personIds !== []) {
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(Person2group2roleP2g2rQuery::create()->filterByPersonId($personIds), $id)->exists($connection),
-                gettext('group memberships for these people')
+            $add('membership', gettext('group memberships for these people'), true, static fn (): ModelCriteria => self::outsideBatch(Person2group2roleP2g2rQuery::create()->filterByPersonId($personIds), $id));
+            $add(
+                'event',
+                gettext('events that list these people as a contact'),
+                false,
+                static fn () => EventQuery::create()->filterByPrimaryContactPersonId($personIds)->_or()->filterBySecondaryContactPersonId($personIds),
             );
-            self::recordBlocker(
-                $blockers,
-                EventQuery::create()->filterByPrimaryContactPersonId($personIds)->exists($connection)
-                    || EventQuery::create()->filterBySecondaryContactPersonId($personIds)->exists($connection),
-                gettext('events that list these people as a contact')
-            );
-            self::recordBlocker(
-                $blockers,
-                EmailLogQuery::create()->filterByPerId($personIds)->filterByStatus(['queued', 'sending'])->exists($connection),
-                gettext('queued emails for these people')
-            );
+            $add('email', gettext('queued emails for these people'), false, static fn () => EmailLogQuery::create()->filterByPerId($personIds)->filterByStatus(['queued', 'sending']));
         }
 
         if ($groupIds !== []) {
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(Person2group2roleP2g2rQuery::create()->filterByGroupId($groupIds), $id)->exists($connection),
-                gettext('group memberships in these groups')
-            );
-            self::recordBlocker(
-                $blockers,
-                EventAudienceQuery::create()->filterByGroupId($groupIds)->exists($connection),
-                gettext('event audiences for these groups')
-            );
-            self::recordBlocker(
-                $blockers,
-                EventTypeQuery::create()->filterByGroupId($groupIds)->exists($connection),
-                gettext('event types linked to these groups')
-            );
-            self::recordBlocker(
-                $blockers,
-                VolunteerScheduleQuery::create()->filterByGroupId($groupIds)->exists($connection),
-                gettext('volunteer schedules for these groups')
-            );
-            self::recordBlocker(
-                $blockers,
-                VolunteerTeamQuery::create()->filterByClassGroupId($groupIds)->exists($connection),
-                gettext('volunteer teams for these groups')
-            );
+            $add('membership', gettext('group memberships in these groups'), true, static fn (): ModelCriteria => self::outsideBatch(Person2group2roleP2g2rQuery::create()->filterByGroupId($groupIds), $id));
+            $add('audience', gettext('event audiences for these groups'), false, static fn () => EventAudienceQuery::create()->filterByGroupId($groupIds));
+            $add('eventType', gettext('event types linked to these groups'), false, static fn () => EventTypeQuery::create()->filterByGroupId($groupIds));
+            $add('ministry', gettext('volunteer schedules for these groups'), false, static fn () => VolunteerScheduleQuery::create()->filterByGroupId($groupIds));
+            $add('ministry', gettext('volunteer teams for these groups'), false, static fn () => VolunteerTeamQuery::create()->filterByClassGroupId($groupIds));
         }
 
         if ($roleListIds !== []) {
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(GroupQuery::create()->filterByRoleListId($roleListIds), $id)->exists($connection),
-                gettext('groups that use these roles')
-            );
+            $add('group', gettext('groups that use these roles'), true, static fn (): ModelCriteria => self::outsideBatch(GroupQuery::create()->filterByRoleListId($roleListIds), $id));
         }
 
         if ($fundIds !== []) {
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(PledgeQuery::create()->filterByFundId($fundIds)->filterByPledgeOrPayment('Pledge'), $id)->exists($connection),
-                gettext('pledges in these funds')
-            );
-            self::recordBlocker(
-                $blockers,
-                self::outsideBatch(PledgeQuery::create()->filterByFundId($fundIds)->filterByPledgeOrPayment('Payment'), $id)->exists($connection),
-                gettext('payments in these funds')
-            );
-            $fundraisers = FundRaiserQuery::create()->filterByFundId($fundIds)->orderByTitle()->find($connection)->getColumnValues('Title');
-            self::recordBlocker(
-                $blockers,
-                $fundraisers !== [],
-                sprintf(gettext('fundraisers that use these funds (%s)'), implode(', ', $fundraisers))
-            );
+            $add('gift', gettext('pledges in these funds'), true, static fn (): ModelCriteria => self::outsideBatch($gifts('Pledge')->filterByFundId($fundIds), $id));
+            $add('gift', gettext('payments in these funds'), true, static fn (): ModelCriteria => self::outsideBatch($gifts('Payment')->filterByFundId($fundIds), $id));
+            $add('fundraiser', gettext('fundraisers that use these funds (%s)'), false, static fn () => FundRaiserQuery::create()->filterByFundId($fundIds));
         }
 
-        return $blockers;
+        return $checks;
     }
 
     /**
-     * @param list<string> $blockers
+     * Names and links for blocking rows, looking related records up in bulk.
+     *
+     * @param list<object> $rows
+     * @return list<array{name: string, url: string}>
      */
-    private static function recordBlocker(array &$blockers, bool $blocked, string $label): void
+    private static function blockerItems(string $type, array $rows, ConnectionInterface $connection, User $user): array
     {
-        if ($blocked) {
-            $blockers[] = $label;
+        $root = SystemURLs::getRootPath();
+        $byId = static function (ModelCriteria $query, array $ids) use ($connection): array {
+            $found = [];
+            $ids = array_values(array_unique(array_filter(array_map(intval(...), $ids))));
+            if ($ids !== []) {
+                foreach ($query->filterById($ids)->find($connection) as $record) {
+                    $found[(int) $record->getId()] = $record;
+                }
+            }
+
+            return $found;
+        };
+
+        $people = [];
+        $families = [];
+        $groups = [];
+        $events = [];
+        if ($type === 'membership' || $type === 'email') {
+            $people = $byId(PersonQuery::create(), array_map(
+                static fn ($row) => $type === 'email' ? $row->getPerId() : $row->getPersonId(),
+                $rows,
+            ));
         }
+        // Group names belong to the Groups module.
+        if ($type === 'membership' && $user->isManageGroupsEnabled()) {
+            $groups = $byId(GroupQuery::create(), array_map(static fn ($row) => $row->getGroupId(), $rows));
+        }
+        if ($type === 'gift' || $type === 'email') {
+            $families = $byId(FamilyQuery::create(), array_map(static fn ($row) => $row->getFamId(), $rows));
+        }
+        if ($type === 'audience') {
+            $events = $byId(EventQuery::create(), array_map(static fn ($row) => $row->getEventId(), $rows));
+        }
+
+        $amounts = [];
+        if ($type === 'gift') {
+            foreach ($rows as $row) {
+                $amounts[$row->getGroupKey()] = ($amounts[$row->getGroupKey()] ?? 0.0) + (float) $row->getAmount();
+            }
+        }
+
+        $items = [];
+        foreach ($rows as $row) {
+            switch ($type) {
+                case 'person':
+                    $item = [$row->getFullName(), $row->getViewURI()];
+                    break;
+                case 'group':
+                    $item = [$row->getName(), $row->getViewURI()];
+                    break;
+                case 'gift':
+                    $family = $families[(int) $row->getFamId()] ?? null;
+                    $item = [
+                        implode(' · ', array_filter([
+                            $family?->getName(),
+                            DateTimeUtils::formatDate($row->getDate()),
+                            CurrencyFormatter::format($amounts[$row->getGroupKey()]),
+                        ])),
+                        $root . '/finance/' . strtolower($row->getPledgeOrPayment()) . '/' . rawurlencode((string) $row->getGroupKey()),
+                    ];
+                    break;
+                case 'membership':
+                    $person = $people[(int) $row->getPersonId()] ?? null;
+                    $group = $groups[(int) $row->getGroupId()] ?? null;
+                    $item = [
+                        implode(' · ', array_filter([$person?->getFullName(), $group?->getName()])),
+                        $person?->getViewURI() ?? $group?->getViewURI(),
+                    ];
+                    break;
+                case 'event':
+                    $item = [$row->getTitle(), $row->getViewURI()];
+                    break;
+                case 'audience':
+                    $event = $events[(int) $row->getEventId()] ?? null;
+                    $item = [$event?->getTitle(), $event?->getViewURI()];
+                    break;
+                case 'eventType':
+                    $item = [$row->getName(), $root . '/event/types/' . $row->getId()];
+                    break;
+                case 'ministry':
+                    $item = [$row->getName(), $root . '/ministries/' . $row->getMinistryId()];
+                    break;
+                case 'fundraiser':
+                    $item = [$row->getTitle(), $root . '/fundraiser/editor/' . $row->getId()];
+                    break;
+                case 'email':
+                    $owner = $people[(int) $row->getPerId()] ?? null;
+                    $family = $families[(int) $row->getFamId()] ?? null;
+                    // The status, queued time and log id tell apart two messages with the same subject.
+                    $item = [
+                        implode(' · ', array_filter([
+                            $owner?->getFullName() ?? $family?->getName(),
+                            $row->getSubject(),
+                            EmailLogService::statusLabel((string) $row->getStatus()),
+                            DateTimeUtils::formatDate($row->getDateSent(), true),
+                            '#' . $row->getId(),
+                        ])),
+                        // Only someone who may read the email log is sent to the matching entry.
+                        $user->canReadCommunicationLog()
+                            ? $root . '/admin/email/log?id=' . (int) $row->getId()
+                            : ($owner?->getViewURI() ?? $family?->getViewURI()),
+                    ];
+                    break;
+                default:
+                    continue 2;
+            }
+            if ($item[1] !== null) {
+                // Gifts and audience events are listed once each; other rows are already distinct.
+                $key = in_array($type, ['gift', 'audience'], true) ? $item[1] : count($items);
+                $items[$key] = ['name' => (string) $item[0], 'url' => $item[1]];
+            }
+        }
+
+        return array_values($items);
     }
 
     private static function outsideBatch(ModelCriteria $query, int $id): ModelCriteria

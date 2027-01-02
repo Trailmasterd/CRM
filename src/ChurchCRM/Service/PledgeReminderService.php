@@ -25,6 +25,7 @@ class PledgeReminderService
     /**
      * Turn untrusted form values into the criteria every other method takes.
      *
+     * @param array<string, mixed> $input
      * @return array{fiscalYearId: int, fundIds: int[], familyIds: int[], classificationIds: int[], onlyWithPledge: bool, onlyOwing: bool}
      */
     public static function criteriaFromInput(array $input): array
@@ -49,6 +50,9 @@ class PledgeReminderService
         return Bootstrapper::inChurchLocale(static fn (): array => self::buildDocument($criteria));
     }
 
+    /**
+     * @param array<string, mixed> $criteria
+     */
     private static function buildDocument(array $criteria): array
     {
         $funds = [];
@@ -73,7 +77,7 @@ class PledgeReminderService
             'letterhead' => $graphic !== null ? 'graphic' : 'address',
             'letterhead_image' => $graphic,
             'opening' => trim(rtrim((string) SystemConfig::getValue('sReminder1')) . ' ' . FiscalYearUtils::formatFiscalYearLabel($criteria['fiscalYearId']) . $fundClause . '.'),
-            'no_pledge' => trim((string) SystemConfig::getValue('sReminderNoPledge') . ($fundClause !== '' ? ' (' . trim($fundClause) . ')' : '')),
+            'no_pledge' => trim(SystemConfig::getValue('sReminderNoPledge') . ($fundClause !== '' ? ' (' . trim($fundClause) . ')' : '')),
             'no_payments' => (string) SystemConfig::getValue('sReminderNoPayments'),
             'sincerely' => (string) SystemConfig::getValue('sConfirmSincerely'),
             'signer' => (string) SystemConfig::getValue('sReminderSigner'),
@@ -87,6 +91,7 @@ class PledgeReminderService
     }
 
     /**
+     * @param array<string, mixed> $criteria
      * @return \ChurchCRM\model\ChurchCRM\Family[]
      */
     private static function eligibleFamilies(array $criteria): array
@@ -126,13 +131,14 @@ class PledgeReminderService
     {
         $ids = $people->filterByFamId(0, Criteria::GREATER_THAN)->select('FamId')->distinct()->find()->toArray();
 
-        return array_map('intval', $ids);
+        return array_map(intval(...), $ids);
     }
 
     /**
      * @param \ChurchCRM\model\ChurchCRM\Family $family
      * @param int[] $selectedFunds
      * @param array<int, string> $funds
+     * @param array<string, mixed> $criteria
      */
     private static function letter($family, array $criteria, array $selectedFunds, array $funds): ?array
     {
@@ -204,9 +210,14 @@ class PledgeReminderService
                 'method' => self::methodLabel((string) $payment->getMethod()),
                 'fund' => $fundName($payment->getFundId()),
                 'memo' => (string) $payment->getComment(),
-                'amount' => CurrencyFormatter::format($payment->getAmount()),
+                'amount' => $payment->isGiftInKind()
+                    ? sprintf(gettext("%s (giver's estimate)"), CurrencyFormatter::format($payment->getAmount()))
+                    : CurrencyFormatter::format($payment->getAmount()),
             ], $payments),
-            'payment_total' => count($payments) > 1 ? CurrencyFormatter::format(array_sum($paidByFund) / 100) : '',
+            'payment_total' => count($payments) > 1 ? sprintf(
+                array_any($payments, static fn ($payment): bool => $payment->isGiftInKind()) ? gettext("%s (includes the giver's estimates)") : '%s',
+                CurrencyFormatter::format(array_sum($paidByFund) / 100)
+            ) : '',
             'due' => $due,
         ];
     }
@@ -250,6 +261,7 @@ class PledgeReminderService
             'CREDITCARD' => gettext('Credit Card'),
             'BANKDRAFT' => gettext('Bank Draft'),
             'TRANSFER'   => gettext('Bank Transfer'),
+            'NONCASH'    => gettext('Gift in kind'),
             default => $method,
         };
     }

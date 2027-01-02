@@ -67,7 +67,7 @@ class CsvExportService
     /** Limits the hand-built person_per query to the ids the ORM calls active. */
     private static function activePeopleSql(): string
     {
-        $ids = array_map('intval', PersonQuery::create()->filterByActive()->select('Id')->find()->toArray());
+        $ids = array_map(intval(...), PersonQuery::create()->filterByActive()->select('Id')->find()->toArray());
 
         return $ids === [] ? ' AND 1 = 0 ' : ' AND per_ID IN (' . implode(',', $ids) . ') ';
     }
@@ -255,6 +255,7 @@ class CsvExportService
         $bSkipIncompleteAddr = isset($input['SkipIncompleteAddr']);
         $bSkipNoEnvelope = isset($input['SkipNoEnvelope']);
 
+        $customFieldService = new CustomFieldService();
         $personFields = [];
         $familyFields = [];
         if ($sFormat === 'default') {
@@ -263,6 +264,9 @@ class CsvExportService
         if ($sFormat === 'default' || $sFormat === 'rollup') {
             $familyFields = self::select('SELECT * FROM family_custom_master ORDER BY fam_custom_Order')->fetchAll(PDO::FETCH_ASSOC);
         }
+        // Headers and values are built from these lists, so a hidden field leaves both.
+        $personFields = array_filter($personFields, static fn (array $f): bool => $customFieldService->canView((int) $f['custom_FieldSec']));
+        $familyFields = array_filter($familyFields, static fn (array $f): bool => $customFieldService->canView((int) $f['fam_custom_FieldSec']));
 
         //Get membership classes
         $memberClass = [0];
@@ -275,8 +279,6 @@ class CsvExportService
             $familyRoles[$role->getOptionId()] = $role->getOptionName();
             $roleSequence[$role->getOptionSequence()] = $role->getOptionId();
         }
-
-        $customFieldService = new CustomFieldService();
 
         $sGroupBy = '';
         // Prepare the MySQL query
@@ -430,9 +432,9 @@ class CsvExportService
             if ($sFormat === 'rollup') {
                 // UNION query uses $sWhereExt three times → bind params three times in sequence
                 $rsLabelsToWrite = self::select(
-                    "(SELECT *, 0 AS memberCount, per_LastName AS SortMe FROM $sPerTable $sJoinFamTable WHERE per_fam_ID = 0 $sWhereExt)
-                UNION (SELECT *, COUNT(*) AS memberCount, fam_Name AS SortMe FROM $sPerTable $sJoinFamTable WHERE per_fam_ID > 0 $sWhereExt GROUP BY per_fam_ID HAVING memberCount = 1)
-                UNION (SELECT *, COUNT(*) AS memberCount, fam_Name AS SortMe FROM $sPerTable $sJoinFamTable WHERE per_fam_ID > 0 $sWhereExt GROUP BY per_fam_ID HAVING memberCount > 1) ORDER BY SortMe",
+                    "(SELECT *, 0 AS memberCount, per_LastName AS SortMe FROM $sPerTable $sJoinFamTable WHERE per_fam_ID IS NULL $sWhereExt)
+                UNION (SELECT *, COUNT(*) AS memberCount, fam_Name AS SortMe FROM $sPerTable $sJoinFamTable WHERE per_fam_ID IS NOT NULL $sWhereExt GROUP BY per_fam_ID HAVING memberCount = 1)
+                UNION (SELECT *, COUNT(*) AS memberCount, fam_Name AS SortMe FROM $sPerTable $sJoinFamTable WHERE per_fam_ID IS NOT NULL $sWhereExt GROUP BY per_fam_ID HAVING memberCount > 1) ORDER BY SortMe",
                     array_merge($whereParams, $whereParams, $whereParams)
                 );
             } else {

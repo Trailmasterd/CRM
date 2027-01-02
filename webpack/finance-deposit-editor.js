@@ -1,10 +1,12 @@
+import ApexCharts from "apexcharts";
 import { confirmAction, promptAction } from "./common/confirm-action";
+import { escapeHtml } from "./utils/escape-html";
 
 /**
  * Deposit editor (/finance/deposit/{id}).
  * Config comes from window.depositEditorConfig (see finance/views/deposits/editor.php).
- * Webpack entry (skin/v2/finance-deposit-editor.min.js). i18next, DataTables, bootbox
- * and ApexCharts come from the global skin bundle.
+ * Webpack entry (skin/v2/finance-deposit-editor.min.js). i18next, DataTables and bootbox
+ * come from the global skin bundle.
  */
 (() => {
   const config = window.depositEditorConfig;
@@ -55,10 +57,18 @@ import { confirmAction, promptAction } from "./common/confirm-action";
       {
         title: i18next.t("Family"),
         data: "FamilyString",
-        render: (data) =>
-          data?.trim()
+        render: (data, type, row) => {
+          if (type !== "display") {
+            return data?.trim() ? data : i18next.t("Anonymous");
+          }
+          const giver = data?.trim()
             ? window.CRM.escapeHtml(data)
-            : `<em class="text-body-secondary">${window.CRM.escapeHtml(i18next.t("Anonymous"))}</em>`,
+            : `<em class="text-body-secondary">${window.CRM.escapeHtml(i18next.t("Anonymous"))}</em>`;
+          const problem = row.PaymentFlagged
+            ? ` <span class="badge bg-warning-lt text-warning ms-1" data-cy="payment-problem-badge" title="${window.CRM.escapeAttribute(i18next.t("Flagged as a problem."))}">${window.CRM.escapeHtml(i18next.t("Problem"))}</span>`
+            : "";
+          return giver + problem;
+        },
       },
       {
         title: i18next.t("Check Number / Transfer Reference"),
@@ -124,7 +134,8 @@ import { confirmAction, promptAction } from "./common/confirm-action";
     const settings = {
       ajax: {
         url: `${window.CRM.root}/api/deposits/${config.depositId}/payments`,
-        dataSrc: "",
+        // Gifts in kind are not money in the deposit: the page lists them in their own card.
+        dataSrc: (rows) => rows.filter((row) => row.Method !== "NONCASH"),
         error: () => window.CRM.notify(i18next.t("Error loading payments"), { type: "danger", delay: 6000 }),
       },
       columns: buildColumns(),
@@ -258,7 +269,7 @@ import { confirmAction, promptAction } from "./common/confirm-action";
         .fail((jqXHR) => {
           const message =
             jqXHR.responseJSON?.message || i18next.t("There was a problem retrieving the requested object");
-          window.CRM.notify(message, { type: "danger", delay: 7000 });
+          window.CRM.notify(escapeHtml(message), { type: "danger", delay: 7000 });
         });
     });
 
@@ -323,7 +334,7 @@ import { confirmAction, promptAction } from "./common/confirm-action";
         })
         .fail((jqXHR) => {
           const message = jqXHR.responseJSON?.message || jqXHR.responseJSON?.error || i18next.t("Error saving deposit");
-          window.CRM.notify(message, { type: "danger", delay: 6000 });
+          window.CRM.notify(escapeHtml(message), { type: "danger", delay: 6000 });
           saveButton.prop("disabled", false).html(originalHtml);
         });
     });
@@ -347,7 +358,7 @@ import { confirmAction, promptAction } from "./common/confirm-action";
       return;
     }
 
-    fundChart = new window.ApexCharts(element, {
+    fundChart = new ApexCharts(element, {
       chart: {
         type: "bar",
         height: Math.max(200, config.fundLabels.length * 40),

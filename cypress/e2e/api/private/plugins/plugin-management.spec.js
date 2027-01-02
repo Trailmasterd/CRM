@@ -28,7 +28,7 @@ describe('Plugin Management API', () => {
         });
 
         it('should not allow standard user access', () => {
-            cy.setupStandardSession();
+            cy.setupStandardApiSession();
             cy.request({
                 method: 'GET',
                 url: '/plugins/api/plugins',
@@ -101,7 +101,7 @@ describe('Plugin Management API', () => {
     describe('POST /plugins/api/plugins/{pluginId}/settings', () => {
         before(() => {
             // Enable mailchimp plugin for settings tests
-            cy.setupAdminSession();
+            cy.setupAdminApiSession();
             cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/mailchimp/enable');
         });
 
@@ -129,7 +129,7 @@ describe('Plugin Management API', () => {
 
     describe('POST /plugins/api/plugins/{pluginId}/reset', () => {
         before(() => {
-            cy.setupAdminSession();
+            cy.setupAdminApiSession();
             // Enable mailchimp and set some settings
             cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/mailchimp/enable');
             cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/mailchimp/settings', {
@@ -189,6 +189,46 @@ describe('Plugin Management API', () => {
             cy.makePrivateAdminAPICall('GET', '/plugins/status/non-existent-plugin').then((response) => {
                 expect(response.status).to.eq(200);
                 expect(response.body).to.have.property('isActive', false);
+            });
+        });
+    });
+
+    describe('POST /plugins/api/plugins/mailchimp/test', () => {
+        before(() => {
+            cy.setupAdminApiSession();
+            cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/mailchimp/enable');
+        });
+
+        after(() => {
+            cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/mailchimp/disable');
+        });
+
+        it('rejects a badly formed API key', () => {
+            // A key with no hyphen is the format error. A hyphenated fake key is sent to Mailchimp.
+            cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/mailchimp/test', {
+                settings: { apiKey: 'notarealkey' },
+            }, 400).then((response) => {
+                expect(response.body.message).to.eq('Invalid API key format. Check your MailChimp API key.');
+            });
+        });
+    });
+
+    describe('POST /plugins/api/plugins/vonage/test', () => {
+        before(() => {
+            cy.setupAdminApiSession();
+            cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/vonage/enable');
+        });
+
+        after(() => {
+            cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/vonage/disable');
+        });
+
+        it('reports invalid API credentials', () => {
+            // The fake key is sent to Vonage, which answers with 401.
+            cy.makePrivateAdminAPICall('POST', '/plugins/api/plugins/vonage/test', {
+                settings: { apiKey: 'notarealkey', apiSecret: 'notarealsecret', fromNumber: '+14155551234' },
+            }, 400).then((response) => {
+                expect(response.body.message).to.eq('Invalid API credentials. Please verify your API Key and API Secret.');
             });
         });
     });

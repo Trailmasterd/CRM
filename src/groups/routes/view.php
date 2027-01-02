@@ -9,6 +9,7 @@ use ChurchCRM\model\ChurchCRM\PropertyQuery;
 use ChurchCRM\model\ChurchCRM\RecordPropertyQuery;
 use ChurchCRM\model\ChurchCRM\VolunteerMinistryQuery;
 use ChurchCRM\Service\FlashService;
+use ChurchCRM\Slim\Middleware\Request\Auth\ManageGroupOrSundaySchoolRoleAuthMiddleware;
 use ChurchCRM\Slim\SlimUtils;
 use ChurchCRM\Utils\InputUtils;
 use ChurchCRM\view\PageHeader;
@@ -33,6 +34,9 @@ function viewGroupNotFound(Request $request, Response $response, array $args): R
     return $renderer->render($response->withStatus(404), 'not-found-view.php', $pageArgs);
 }
 
+/**
+ * @param array<string, mixed> $args
+ */
 function viewGroup(Request $request, Response $response, array $args): Response
 {
     $iGroupID = (int) ($args['groupID'] ?? 0);
@@ -44,6 +48,10 @@ function viewGroup(Request $request, Response $response, array $args): Response
     $thisGroup = GroupQuery::create()->findOneById($iGroupID);
     if ($thisGroup === null) {
         return SlimUtils::renderRedirect($response, SystemURLs::getRootPath() . '/groups/view/not-found?id=' . $iGroupID);
+    }
+
+    if (!AuthenticationManager::getCurrentUser()->canManageGroup($thisGroup)) {
+        return ManageGroupOrSundaySchoolRoleAuthMiddleware::denyPage($response);
     }
 
     // ------------------------------------------------------------------ //
@@ -87,16 +95,18 @@ function viewGroup(Request $request, Response $response, array $args): Response
             'pro_Name'   => $propDef->getProName(),
             'r2p_Value'  => $rec->getPropertyValue(),
             'pro_Prompt' => (string) $propDef->getProPrompt(),
+            'active'     => $propDef->getProActive(),
             'prt_Name'   => $propType ? $propType->getPrtName() : '',
             'pro_prt_ID' => $propDef->getProPrtId(),
         ];
         $rsAssignedPropertyIds[] = $rec->getPropertyId();
     }
-    usort($rsAssignedRows, fn ($a, $b) => [$a['prt_Name'], $a['pro_Name']] <=> [$b['prt_Name'], $b['pro_Name']]);
+    usort($rsAssignedRows, fn (array $a, array $b): int => [$a['prt_Name'], $a['pro_Name']] <=> [$b['prt_Name'], $b['pro_Name']]);
 
     // All group property definitions (for the "Assign" dropdown)
     $allGroupPropertyDefs = PropertyQuery::create()
         ->filterByProClass('g')
+        ->filterByProActive(true)
         ->orderByProName()
         ->find();
 
@@ -199,7 +209,7 @@ function viewGroup(Request $request, Response $response, array $args): Response
             'style' => 'outline-secondary',
         ];
     }
-    $sPageHeaderButtons = !empty($headerButtons) ? PageHeader::buttons($headerButtons) : '';
+    $sPageHeaderButtons = $headerButtons !== [] ? PageHeader::buttons($headerButtons) : '';
 
     $pageArgs = [
         'sRootPath'          => SystemURLs::getRootPath(),

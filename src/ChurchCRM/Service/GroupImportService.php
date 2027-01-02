@@ -13,14 +13,15 @@ use Propel\Runtime\Connection\ConnectionInterface;
 
 final class GroupImportService
 {
-    private const GROUP_TYPE_LIST = 3;
-    private const LOCK_NAME = 'churchcrm-group-import';
+    private const int GROUP_TYPE_LIST = 3;
+    private const string LOCK_NAME = 'churchcrm-group-import';
 
-    private GroupService $groupService;
+    private readonly GroupService $groupService;
     private array $existing = [];
     private array $roles = [];
+    private array $roleNames = [];
 
-    public function __construct(private ConnectionInterface $connection, private ?int $groupType)
+    public function __construct(private readonly ConnectionInterface $connection, private readonly ?int $groupType)
     {
         if ($groupType !== null && !isset(self::groupTypes()[$groupType])) {
             throw new DomainException(gettext('Select a valid group type.'));
@@ -61,14 +62,33 @@ final class GroupImportService
         $groups = [];
         $rows = [];
         $unresolved = [];
+        $unresolvedDetails = [];
         foreach ($entries as $line => $entry) {
             $seen = [];
             foreach ($entry['groups'] as $rawName) {
                 $name = trim(InputUtils::sanitizeText($rawName));
                 $key = self::key($name);
                 $matches = $this->existing[$key] ?? [];
-                if ($name === '' || !mb_check_encoding($name, 'UTF-8') || mb_strlen($name) > 50 || count($matches) > 1) {
+                $reason = match (true) {
+                    $name === '' => 'blank',
+                    !mb_check_encoding($name, 'UTF-8') => 'encoding',
+                    mb_strlen($name) > 50 => 'too_long',
+                    count($matches) > 1 => 'ambiguous',
+                    default => null,
+                };
+                if ($reason !== null) {
                     $unresolved[$line] = $line;
+                    $unresolvedDetails[$line] ??= [
+                        'line' => $line,
+                        'group' => $name,
+                        'reason' => $reason,
+                        'message' => match ($reason) {
+                            'blank' => gettext('Group name is blank. Enter a group name in the CSV and upload again.'),
+                            'encoding' => gettext('Group name has unreadable characters. Save the CSV as UTF-8 and upload again.'),
+                            'too_long' => gettext('Group name is longer than 50 characters. Shorten it in the CSV and upload again.'),
+                            'ambiguous' => gettext('More than one existing group uses this name. Rename the duplicate group in ChurchCRM or fix the CSV and upload again.'),
+                        },
+                    ];
                     continue;
                 }
                 if (isset($seen[$key])) {
@@ -94,6 +114,7 @@ final class GroupImportService
             'newGroups' => array_column($newGroups, 'name'),
             'rows' => $rows,
             'unresolved' => array_values($unresolved),
+            'unresolvedDetails' => array_values($unresolvedDetails),
             'blocked' => [],
             'blockedTeachers' => [],
         ];
@@ -106,6 +127,7 @@ final class GroupImportService
      *
      * @param array<int, array{personId: int, name: string, role: string}> $members keyed by CSV row;
      *        a negative personId stands for a person the file will create
+     * @param array<string, mixed> $plan
      */
     public function planMemberships(array $plan, array $members): array
     {
@@ -161,6 +183,9 @@ final class GroupImportService
         return $plan;
     }
 
+    /**
+     * @param array<string, mixed> $plannedGroup
+     */
     public function add(array $plannedGroup, int $personId, string $roleName, array &$summary, int $batchId): bool
     {
         $name = $plannedGroup['name'];
@@ -176,6 +201,32 @@ final class GroupImportService
         $added = $this->groupService->addMembership($group, $personId, $this->roleId($group, $roleName), $this->connection, $batchId);
         $summary[$added ? 'membershipsAdded' : 'membershipsSkipped']++;
         return $added;
+    }
+
+    /** Resolve the effective role name that will be assigned for a planned group key and CSV role string. */
+    public function effectiveRoleName(string $groupKey, string $roleName): string
+    {
+        $group = $this->existing[$groupKey][0] ?? null;
+        if ($group !== null) {
+            $listId = $group->getRoleListId();
+            if (!isset($this->roleNames[$listId])) {
+                $this->roleNames[$listId] = [];
+                foreach (ListOptionQuery::create()->filterById($listId)->orderByOptionSequence()->find($this->connection) as $role) {
+                    $this->roleNames[$listId][$role->getOptionId()] = $role->getOptionName();
+                }
+            }
+            return $this->roleNames[$listId][$this->roleId($group, $roleName)] ?? '';
+        }
+        $newGroup = (new Group())->setType($this->groupType);
+        $names = $newGroup->defaultRoleNames();
+        foreach ($names as $name) {
+            if (self::key($name) === self::key($roleName)) {
+                return $name;
+            }
+        }
+        // Matches Group::preInsert(): Sunday School defaults to Student (option 2), others to Member (option 1).
+        $defaultIndex = $newGroup->isSundaySchool() ? 1 : 0;
+        return $names[$defaultIndex] ?? $names[0] ?? '';
     }
 
     private function roleId(Group $group, string $roleName): int
@@ -210,6 +261,9 @@ final class GroupImportService
         return $this->roles[$listId];
     }
 
+    /**
+     * @param array<string, mixed> $plan
+     */
     public static function summary(array $plan): array
     {
         return [
@@ -221,6 +275,9 @@ final class GroupImportService
         ];
     }
 
+    /**
+     * @param array<string, mixed> $summary
+     */
     public static function skipReasons(array $summary): array
     {
         return [

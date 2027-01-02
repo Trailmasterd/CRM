@@ -4,17 +4,19 @@ require_once __DIR__ . '/../Include/LoadConfigs.php';
 
 use ChurchCRM\Slim\RouteCache;
 use ChurchCRM\Slim\MvcAppFactory;
-use ChurchCRM\Slim\Middleware\Request\Auth\FinanceRoleAuthMiddleware;
+use ChurchCRM\Slim\Middleware\Request\Auth\FinanceAppRoleAuthMiddleware;
 
 $app = MvcAppFactory::create('/finance', [
     'dashboardUrl' => '/finance/',
     'dashboardText' => gettext('Back to Finance Dashboard'),
-    'roleMiddleware' => FinanceRoleAuthMiddleware::class,
+    'roleMiddleware' => FinanceAppRoleAuthMiddleware::class,
 ]);
 
 // Register routes
 require __DIR__ . '/routes/dashboard.php';
+require __DIR__ . '/routes/expenses.php';
 require __DIR__ . '/routes/reports.php';
+require __DIR__ . '/routes/money-in-out.php';
 require __DIR__ . '/routes/envelope-report.php';
 require __DIR__ . '/routes/envelopes.php';
 require __DIR__ . '/routes/voting-members.php';

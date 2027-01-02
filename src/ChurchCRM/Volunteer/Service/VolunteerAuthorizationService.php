@@ -3,7 +3,6 @@
 namespace ChurchCRM\Volunteer\Service;
 
 use ChurchCRM\model\ChurchCRM\GroupQuery;
-use ChurchCRM\model\ChurchCRM\Map\UserTableMap;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\User;
 use ChurchCRM\model\ChurchCRM\UserQuery;
@@ -89,7 +88,7 @@ class VolunteerAuthorizationService
      */
     private static array $manageableMinistryMemo = [];
 
-    private LoggerInterface $logger;
+    private readonly LoggerInterface $logger;
 
     public function __construct()
     {
@@ -114,6 +113,16 @@ class VolunteerAuthorizationService
     {
         if ($this->isGlobalManager($user)) {
             return true;
+        }
+
+        // A ministry scope confers management only while its holder also holds
+        // the Manage My Ministries permission — the same rule
+        // User::isVolunteerCoordinatorEnabled() and /ministries/me/permissions
+        // apply. Scope rows left behind when the role is removed confer
+        // nothing until the role returns; a team scope of one's own is a
+        // separate, narrower grant and is not gated here (canManageTeam()).
+        if (!$user->isManageMyMinistriesEnabled()) {
+            return false;
         }
 
         return in_array($ministryId, $this->getManagedMinistryIds($user), true);
@@ -371,7 +380,7 @@ class VolunteerAuthorizationService
     public function teamScopeIdsForPerson(int $personId): array
     {
         return array_map(
-            'intval',
+            intval(...),
             VolunteerScopeQuery::create()
                 ->filterByPersonId($personId)
                 ->filterByScopeType(self::SCOPE_TEAM)
@@ -473,7 +482,7 @@ class VolunteerAuthorizationService
             return [];
         }
 
-        $ministryIds = array_map('intval', VolunteerTeamQuery::create()
+        $ministryIds = array_map(intval(...), VolunteerTeamQuery::create()
             ->filterById($teamIds, Criteria::IN)
             ->select('MinistryId')
             ->find()
@@ -501,6 +510,11 @@ class VolunteerAuthorizationService
      * Team ids: own teams (`getOwnTeamScopeIds()`) ∪ every team under a managed ministry (§4.4).
      * That union is what makes the hierarchy real rather than two independent lists.
      *
+     * The ministry half of the union follows canManageMinistry()'s rule: teams are
+     * inherited from a ministry scope only while the holder also holds the Manage
+     * My Ministries permission. A global manager inherits without it, as everywhere
+     * else in this class. One's own team scopes are unaffected either way.
+     *
      * @return int[]
      */
     public function getManagedTeamIds(User $user): array
@@ -508,7 +522,7 @@ class VolunteerAuthorizationService
         $scopes = $this->loadScopes($user);
         $teamIds = $this->getOwnTeamScopeIds($user);
 
-        if ($scopes['ministry'] !== []) {
+        if ($scopes['ministry'] !== [] && ($this->isGlobalManager($user) || $user->isManageMyMinistriesEnabled())) {
             $inherited = VolunteerTeamQuery::create()
                 ->filterByMinistryId($scopes['ministry'], Criteria::IN)
                 ->select(['Id'])
@@ -549,14 +563,10 @@ class VolunteerAuthorizationService
     {
         $personIds = [];
 
-        $users = UserQuery::create()
-            ->condition('isManager', UserTableMap::COL_USR_MANAGEMINISTRIES . ' = ?', true)
-            ->condition('isAdmin', UserTableMap::COL_USR_ADMIN . ' = ?', true)
-            ->where(['isManager', 'isAdmin'], Criteria::LOGICAL_OR)
-            ->find();
-
-        foreach ($users as $user) {
-            $personIds[] = (int) $user->getId();
+        foreach (UserQuery::create()->find() as $user) {
+            if ($this->isGlobalManager($user)) {
+                $personIds[] = (int) $user->getId();
+            }
         }
 
         return array_values(array_unique($personIds));
@@ -664,7 +674,7 @@ class VolunteerAuthorizationService
         $personId = (int) $scope->getPersonId();
 
         $this->logger->info('Volunteer scope revoked', [
-            'scopeId' => $scope->getId(),
+            'id' => $scope->getId(),
             'personId' => $personId,
             'scopeType' => $scope->getScopeType(),
             'scopeId' => $scope->getScopeId(),

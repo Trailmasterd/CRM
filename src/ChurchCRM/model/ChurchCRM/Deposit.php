@@ -2,9 +2,9 @@
 
 namespace ChurchCRM\model\ChurchCRM;
 
+use ChurchCRM\data\CashDenominations;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\model\ChurchCRM\Base\Deposit as BaseDeposit;
-use ChurchCRM\model\ChurchCRM\DepositQuery;
 use ChurchCRM\model\ChurchCRM\Map\DonationFundTableMap;
 use ChurchCRM\model\ChurchCRM\Map\PledgeTableMap;
 use ChurchCRM\model\ChurchCRM\PledgeQuery as ChildPledgeQuery;
@@ -49,6 +49,8 @@ class Deposit extends BaseDeposit
             ->filterByPledgeOrPayment(Pledge::TYPE_PLEDGE)
             ->update(['DepId' => null], $con);
 
+        PledgeDenominationQuery::create()->filterByDepId($this->getId())->delete($con);
+
         return true;
     }
 
@@ -63,7 +65,7 @@ class Deposit extends BaseDeposit
     public function getOFX(): \stdClass
     {
         $OFXReturn = new \stdClass();
-        if ($this->getPayments()->count() === 0) {
+        if (PledgeQuery::create()->filterByDepositPayments($this->getId())->filterOutGiftsInKind()->count() === 0) {
             throw new \Exception('No Payments on this Deposit', 404);
         }
 
@@ -120,7 +122,7 @@ class Deposit extends BaseDeposit
             '<SEVERITY>INFO' . PHP_EOL .
             '</STATUS>' . PHP_EOL .
             '<STMTRS>' . PHP_EOL .
-            '<CURDEF>USD' . PHP_EOL .
+            '<CURDEF>' . CashDenominations::churchCurrencyCode() . PHP_EOL .
             '<BANKACCTFROM>' . PHP_EOL .
             '<BANKID>000000000' . PHP_EOL .
             '<ACCTID>' . $accountId . PHP_EOL .
@@ -207,16 +209,20 @@ class Deposit extends BaseDeposit
             ->count();
     }
 
+    /**
+     * Money per fund on this deposit, as the bank receives it: gifts in kind are left out.
+     */
     public function getFundTotals()
     {
         return PledgeQuery::create()
         ->filterByDepositPayments($this->getId())
+        ->filterOutGiftsInKind()
         ->groupByFundId()
         ->addAsColumn('Total', 'SUM(' . PledgeTableMap::COL_PLG_AMOUNT . ')')
         ->joinDonationFund()
         ->addAsColumn('Name', DonationFundTableMap::COL_FUN_NAME)
         ->orderBy(DonationFundTableMap::COL_FUN_NAME)
-        ->select(['Name', 'Total'])
+        ->select(['Total', 'Name'])
         ->find();
     }
 
@@ -232,7 +238,7 @@ class Deposit extends BaseDeposit
     /**
      * Get the previous deposit (by ID).
      */
-    public static function getPreviousDeposit(int $currentId): ?Deposit
+    public static function getPreviousDeposit(int $currentId): ?self
     {
         return DepositQuery::create()
             ->filterById($currentId, Criteria::LESS_THAN)
@@ -243,7 +249,7 @@ class Deposit extends BaseDeposit
     /**
      * Get the next deposit (by ID).
      */
-    public static function getNextDeposit(int $currentId): ?Deposit
+    public static function getNextDeposit(int $currentId): ?self
     {
         return DepositQuery::create()
             ->filterById($currentId, Criteria::GREATER_THAN)

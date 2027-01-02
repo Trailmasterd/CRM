@@ -36,6 +36,7 @@ const checks = {
     'tabler icons': script('lint/validate-no-tabler-icons.js'),
     'namespace case': script('lint/validate-namespace-case.js'),
     'use-statement case': script('lint/validate-use-statement-case.js'),
+    'inline class refs': script('lint/validate-inline-class-refs.js'),
     'orm base classes': script('lint/validate-orm-base-classes.js'),
     'font awesome icons': script('lint/validate-fa-icons-exist.js'),
     'native dialogs': script('lint/validate-native-dialogs.js'),
@@ -45,12 +46,18 @@ const checks = {
     'cypress api keys': script('lint/validate-cypress-api-keys.js'),
     'cypress commands': script('lint/validate-cypress-commands.js'),
     'cypress ui-admin naming': script('lint/validate-ui-admin-specs.js'),
+    'api specs api-only': script('lint/validate-api-specs-api-only.js'),
+    'cypress smoke budget': script('lint/validate-smoke-budget.js'),
     'cypress force true': script('lint/validate-cypress-force-true.js'),
     'cypress spec coverage': script('lint/validate-cypress-spec-coverage.js'),
     'subdir-safe urls': script('lint/validate-subdir-urls.js'),
     'pr gates': script('lint/validate-pr-gates.js'),
     'cypress split timings': script('ci/split-timings.js', 'check'),
+    'ui area map': script('ci/quick-changes.js', 'check-area-map'),
     'custom field access': script('lint/validate-custom-field-access.js'),
+    'select alias order': script('lint/validate-select-alias-order.js'),
+    'legacy permission reads': script('lint/validate-legacy-permission-reads.js'),
+    'telemetry logs': script('lint/validate-telemetry-logs.js'),
     'date input': script('lint/validate-date-input.js'),
     'cypress db access': script('lint/validate-cypress-db-access.js'),
     'capture used-in': script('lint/validate-capture-used-in.js'),
@@ -108,6 +115,9 @@ function run(name, [command, args]) {
             console.log(`${result.ok ? '✓' : '✖'} ${name} (${result.seconds.toFixed(1)}s)`);
             if (!result.ok) {
                 failed.push(result);
+            } else {
+                const tips = result.output.split('\n').filter((line) => line.startsWith('  Tip:'));
+                for (const tip of tips) console.log(tip);
             }
         }),
     );

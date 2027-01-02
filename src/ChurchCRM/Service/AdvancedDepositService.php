@@ -3,6 +3,7 @@
 namespace ChurchCRM\Service;
 
 use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\model\ChurchCRM\Pledge;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\DateTimeUtils;
@@ -15,20 +16,21 @@ use ChurchCRM\Utils\InputUtils;
  */
 class AdvancedDepositService
 {
-    private const SORTS = ['deposit', 'fund', 'family'];
-    private const DETAIL_LEVELS = ['detail', 'medium', 'summary'];
+    private const array SORTS = ['deposit', 'fund', 'family'];
+    private const array DETAIL_LEVELS = ['detail', 'medium', 'summary'];
 
     /** Check-column text for non-check payments; one entry per method that differs from its code. */
-    private const METHOD_LABELS = ['CREDITCARD' => 'CREDIT', 'BANKDRAFT' => 'DRAFT'];
+    private const array METHOD_LABELS = ['CREDITCARD' => 'CREDIT', 'BANKDRAFT' => 'DRAFT'];
 
     /** Grouping levels per sort: the outer group, then the group inside it. */
-    private const LEVELS = [
+    private const array LEVELS = [
         'deposit' => ['depId', 'fundId'],
         'fund' => ['fundId', 'famId'],
         'family' => ['famId', 'fundId'],
     ];
 
     /**
+     * @param array<string, mixed> $query
      * @return array{sort: string, detail: string, datetype: string, dateStart: string, dateEnd: string, depositId: int, fundIds: int[], familyIds: int[], classIds: int[], methods: string[]}
      */
     public static function criteriaFromQuery(array $query): array
@@ -40,7 +42,8 @@ class AdvancedDepositService
         $dateStart = DateTimeUtils::parseIsoDate($query['DateStart'] ?? '');
         $dateEnd = DateTimeUtils::parseIsoDate($query['DateEnd'] ?? '');
         if ($dateStart === '' && $dateEnd === '') {
-            $dateStart = $dateEnd = DateTimeUtils::getTodayDate();
+            $dateStart = DateTimeUtils::getTodayDate();
+            $dateEnd = $dateStart;
         }
         $dateStart = $dateStart !== '' ? $dateStart : $dateEnd;
         $dateEnd = $dateEnd !== '' ? $dateEnd : $dateStart;
@@ -49,7 +52,8 @@ class AdvancedDepositService
         }
         // The form says a chosen deposit overrides the dates.
         if ($depositId > 0) {
-            $dateStart = $dateEnd = '';
+            $dateStart = '';
+            $dateEnd = '';
         }
 
         return [
@@ -69,6 +73,7 @@ class AdvancedDepositService
     /**
      * One entry per payment, in the order the sort asks for.
      *
+     * @param array<string, mixed> $criteria
      * @return array<int, array<string, int|string>>
      */
     public static function records(array $criteria): array
@@ -120,11 +125,14 @@ class AdvancedDepositService
      * Template data: groups with preformatted rows and totals.
      *
      * @param array<int, array<string, int|string>> $records
+     * @param array<string, mixed> $criteria
      */
     public static function document(array $records, array $criteria): array
     {
         [$outer, $inner] = self::LEVELS[$criteria['sort']];
         $detail = $criteria['detail'];
+        $giftsInKind = array_values(array_filter($records, self::isGiftInKind(...)));
+        $records = self::moneyRecords($records);
 
         $grouped = [];
         foreach ($records as $record) {
@@ -138,7 +146,7 @@ class AdvancedDepositService
             foreach ($subgroups as $subRecords) {
                 array_push($groupRecords, ...$subRecords);
                 $subgroupViews[] = [
-                    'rows' => $detail === 'detail' ? array_map(fn (array $r): array => self::row($r), $subRecords) : [],
+                    'rows' => $detail === 'detail' ? array_map(self::row(...), $subRecords) : [],
                     'total' => self::total(self::label($inner, $subRecords[0]), $subRecords),
                 ];
             }
@@ -163,6 +171,14 @@ class AdvancedDepositService
             'groups' => $groups,
             'report_total' => self::total(gettext('Total'), $records),
             'fund_totals' => array_map(fn (array $fund): array => ['name' => $fund['name'], 'amount' => self::money($fund['cents'])], $byFund),
+            'gifts_in_kind' => array_map(static fn (array $r): array => [
+                'date' => DateTimeUtils::formatDate($r['date']),
+                'deposit' => $r['depId'] > 0 ? sprintf(gettext('Deposit #%d'), $r['depId']) : '',
+                'family' => (string) $r['famName'],
+                'fund' => (string) $r['fundName'],
+                'description' => (string) $r['memo'],
+                'estimate' => self::money($r['cents']),
+            ], $giftsInKind),
         ];
     }
 
@@ -202,7 +218,7 @@ class AdvancedDepositService
             }
         }
         foreach (['funds', 'family', 'classList', 'method'] as $key) {
-            if (isset($input[$key]) && (!is_array($input[$key]) || count(array_filter($input[$key], 'is_scalar')) !== count($input[$key]))) {
+            if (isset($input[$key]) && (!is_array($input[$key]) || count(array_filter($input[$key], is_scalar(...))) !== count($input[$key]))) {
                 return gettext('Invalid report filters.');
             }
             foreach ($input[$key] ?? [] as $value) {
@@ -234,7 +250,26 @@ class AdvancedDepositService
 
     public static function summary(array $records): array
     {
-        return ['count' => count($records), 'total' => self::money(array_sum(array_column($records, 'cents')))];
+        return ['count' => count($records), 'total' => self::money(array_sum(array_column(self::moneyRecords($records), 'cents')))];
+    }
+
+    /**
+     * @param array<string, int|string> $record
+     */
+    private static function isGiftInKind(array $record): bool
+    {
+        return $record['method'] === Pledge::METHOD_GIFT_IN_KIND;
+    }
+
+    /**
+     * The records that are money. A gift in kind is listed apart and stays out of every total.
+     *
+     * @param array<int, array<string, int|string>> $records
+     * @return array<int, array<string, int|string>>
+     */
+    private static function moneyRecords(array $records): array
+    {
+        return array_values(array_filter($records, static fn (array $r): bool => !self::isGiftInKind($r)));
     }
 
     public static function fileLabel(): string
@@ -319,6 +354,7 @@ class AdvancedDepositService
     }
 
     /**
+     * @param array<string, mixed> $criteria
      * @return string[]
      */
     private static function summaryLines(array $criteria): array
@@ -359,6 +395,9 @@ class AdvancedDepositService
         return CurrencyFormatter::format($cents / 100);
     }
 
+    /**
+     * @param array<string, mixed> $query
+     */
     private static function scalar(array $query, string $key): string
     {
         return is_scalar($query[$key] ?? null) ? (string) $query[$key] : '';

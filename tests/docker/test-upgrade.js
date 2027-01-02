@@ -80,7 +80,7 @@ function startWeb(image, mountConfig = false) {
         : ['-v', `${personVolume}:/var/www/html/Images/Person`, '-v', `${familyVolume}:/var/www/html/Images/Family`,
             ...(mountConfig ? ['-v', `${configFile}:/var/www/html/Include/Config.php:ro`] : [])];
     must(['run', '-d', '--name', webName, '--network', network, '--cap-drop', 'ALL',
-        '--security-opt', 'no-new-privileges', ...mounts, image]);
+        '--security-opt', 'no-new-privileges', '-e', 'CHURCHCRM_DISABLE_POSTHOG_TELEMETRY=1', ...mounts, image]);
     waitFor('Apache', () => docker(['exec', webName, 'php', '-r',
         '$s = @fsockopen("127.0.0.1", 8080); exit($s ? 0 : 1);']).status === 0);
 }
@@ -122,7 +122,7 @@ try {
     for (const volume of volumes) {
         must(['volume', 'create', volume]);
     }
-    must(['run', '-d', '--name', dbName, '--network', network, ...dbEnv, '-v', `${dbVolume}:/var/lib/mysql`, 'mariadb:11.4.5']);
+    must(['run', '-d', '--name', dbName, '--network', network, ...dbEnv, '-v', `${dbVolume}:/var/lib/mysql`, 'mariadb:11.4']);
     waitFor('MariaDB', () => docker(['exec', dbName, 'healthcheck.sh', '--connect', '--innodb_initialized']).status === 0);
 
     startWeb(oldImage);

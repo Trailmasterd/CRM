@@ -84,7 +84,7 @@ final class ConfigLoader
             $missing[] = '$URL[0] (PRIMARY_URL)';
         }
 
-        if (!empty($missing)) {
+        if ($missing !== []) {
             $errorMsg = 'Config.php missing required variables: ' . implode(', ', $missing);
             self::writeLog('ERROR', $errorMsg);
             throw new RuntimeException($errorMsg);
@@ -113,7 +113,7 @@ final class ConfigLoader
             dbUser: (string)$sUSER,
             dbPassword: (string)$sPASSWORD,
             rootPath: (string)$sRootPath,
-            urls: array_map('strval', $URL),
+            urls: array_map(strval(...), $URL),
             installedByWizard: $installedByWizard === true,
             setupLocale: is_string($setupLocale) ? $setupLocale : null,
         );

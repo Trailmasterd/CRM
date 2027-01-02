@@ -10,12 +10,10 @@ use ChurchCRM\model\ChurchCRM\Map\DepositTableMap;
 use ChurchCRM\model\ChurchCRM\Map\DonationFundTableMap;
 use ChurchCRM\model\ChurchCRM\Map\PledgeTableMap;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
+use ChurchCRM\model\ChurchCRM\Pledge;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\Plugin\Hook\HookManager;
 use ChurchCRM\Plugin\Hooks;
-use ChurchCRM\Service\AuthService;
-use ChurchCRM\Service\FinancialService;
-use ChurchCRM\Utils\CsvExporter;
 use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\DateTimeUtils;
 use ChurchCRM\Utils\FiscalYearUtils;
@@ -188,7 +186,8 @@ class DepositService {
         AuthService::requireUserGroupMembership('bFinance');
         $query = PledgeQuery::create()
             ->filterByDepId($id)
-            ->filterByPledgeOrPayment('Payment');
+            ->filterByPledgeOrPayment('Payment')
+            ->filterOutGiftsInKind();
         if ($type) {
             $query->filterByMethod($type);
         }
@@ -197,6 +196,37 @@ class DepositService {
             $total += $pledge->getAmount();
         }
         return $total;
+    }
+
+    /**
+     * The gifts in kind on a deposit, listed apart from its money: date, giver, fund, what was
+     * given and the giver's estimate, one entry per gift.
+     *
+     * @return list<array{url: string, date: string, from: string, fund: string, description: string, estimate: string}>
+     */
+    public static function giftsInKind(int $depositId): array
+    {
+        $gifts = [];
+        $rows = PledgeQuery::create()
+            ->filterByDepositPayments($depositId)
+            ->filterByMethod(Pledge::METHOD_GIFT_IN_KIND)
+            ->leftJoinWithFamily()
+            ->leftJoinWithDonationFund()
+            ->orderByDate()
+            ->orderById()
+            ->find();
+        foreach ($rows as $row) {
+            $gifts[] = [
+                'url' => FinancialService::viewUrl((string) $row->getGroupKey(), Pledge::TYPE_PAYMENT),
+                'date' => DateTimeUtils::formatDate($row->getDate('Y-m-d')),
+                'from' => $row->getFamily()?->getName() ?? gettext('Anonymous'),
+                'fund' => $row->getDonationFund()?->getName() ?? gettext('Undesignated'),
+                'description' => trim((string) $row->getComment()),
+                'estimate' => CurrencyFormatter::format((float) $row->getAmount()),
+            ];
+        }
+
+        return $gifts;
     }
 
     public function getDepositPDF($depID): void
@@ -212,7 +242,8 @@ class DepositService {
      * Get pledges or payments from a deposit, grouped by GroupKey
      * @param int $depositId The deposit ID
      * @param string $type Must be exactly 'Pledge' or 'Payment' (case-sensitive)
-     * @return array Array of pledge/payment records with FamilyString and FundName populated
+     * @return array Array of pledge/payment records with FamilyString and FundName populated,
+     *               and PaymentFlagged set when any fund row of the group is flagged as a problem
      */
     public function getDepositItemsByType(int $depositId, string $type): array
     {
@@ -225,9 +256,9 @@ class DepositService {
             ->filterByDepId($depositId)
             ->filterByPledgeOrPayment($type)
             ->groupByGroupKey()
-            ->addSelfSelectColumns()   // pin Pledge columns first so leftJoinWithFamily() offsets are correct
             ->addAsColumn('sumAmount', 'SUM(' . PledgeTableMap::COL_PLG_AMOUNT . ')')
             ->addAsColumn('FundName', 'GROUP_CONCAT(' . DonationFundTableMap::COL_FUN_NAME . " SEPARATOR ', ')")
+            ->addAsColumn('PaymentFlagged', 'MAX(COALESCE(' . PledgeTableMap::COL_PLG_PROBLEM . ', 0))')
             ->joinDonationFund()
             ->leftJoinWithFamily()
             ->orderBy('GroupKey', 'ASC')
@@ -239,6 +270,7 @@ class DepositService {
         return array_map(function ($pledge) {
             $row = $pledge->toArray();
             $row['sumAmount_formatted'] = CurrencyFormatter::format($row['sumAmount'] ?? null);
+            $row['PaymentFlagged'] = (bool) ($row['PaymentFlagged'] ?? false);
             return $row;
         }, iterator_to_array($items));
     }
@@ -271,8 +303,7 @@ class DepositService {
      *
      * Returns an array of deposit row arrays, each including 'totalAmount' and 'tellerName'.
      *
-     * @param array $filters
-     * @return array
+     * @param array<string, mixed> $filters
      */
     public function searchDeposits(array $filters = []): array
     {
@@ -303,6 +334,10 @@ class DepositService {
         if (!empty($filters['depositId'])) {
             $query->filterById((int) $filters['depositId']);
         }
+        if (!empty($filters['depositIds'])) {
+            $ids = array_values(array_filter(array_map(intval(...), explode(',', (string) $filters['depositIds']))));
+            $query->filterById($ids === [] ? [0] : $ids);
+        }
         if (isset($filters['closed']) && $filters['closed'] !== '') {
             $query->filterByClosed((bool) ((int) $filters['closed']));
         }
@@ -332,7 +367,7 @@ class DepositService {
         // Bulk-load teller names to avoid N+1 queries
         $tellerMap = [];
         $uniqueTellerIds = array_unique(array_filter($tellerIds));
-        if (!empty($uniqueTellerIds)) {
+        if ($uniqueTellerIds !== []) {
             $persons = PersonQuery::create()->filterById($uniqueTellerIds)->find();
             foreach ($persons as $person) {
                 $tellerMap[(int) $person->getId()] = trim($person->getFirstName() . ' ' . $person->getLastName());
@@ -377,11 +412,11 @@ class DepositService {
 
         // Sanitise / whitelist IDs to positive integers
         $safeIds = array_values(array_filter(
-            array_map('intval', $ids),
+            array_map(intval(...), $ids),
             fn(int $id): bool => $id > 0
         ));
 
-        if (empty($safeIds)) {
+        if ($safeIds === []) {
             return [];
         }
 
@@ -425,8 +460,6 @@ class DepositService {
      * Used by the navigation menu counter to display the number of deposits
      * that are still open and need to be reviewed. Uses the same filtering
      * logic as FinancialService::getDepositStatistics() to ensure consistency.
-     *
-     * @return int
      */
     public function getOpenDepositCount(): int
     {

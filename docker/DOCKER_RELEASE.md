@@ -10,7 +10,8 @@ GitHub updates `latest-php8-apache` / `latest-php8-fpm`, and `latest`, which is
 the Apache image. The latest stable Apache build and
 [docker/production/compose.yaml](production/compose.yaml) are the standard
 ChurchCRM install for VPS and managed container hosting. Production Compose
-tracks `latest-php8-apache`. ChurchCRM support covers the latest stable Apache
+pins `<version>-php8-apache` through `CHURCHCRM_VERSION` in `.env`, so a routine
+`docker compose pull` never upgrades ChurchCRM. ChurchCRM support covers the latest stable Apache
 build. The church or hosting provider maintains the host OS, reverse proxy,
 and TLS. See [decision #11753](https://github.com/ChurchCRM/CRM/issues/11753).
 
@@ -47,10 +48,8 @@ boots and serves the setup page. For a real installation use
 photo volumes and health checks. Place a TLS reverse proxy in front for remote
 access.
 
-The files under `docker/examples/` illustrate alternative architectures. They
-are **not** working release-image recipes: they build from local Dockerfiles
-rather than the published tags, and the nginx example's build context is wrong
-for the directory it lives in. `docker/examples/nginx/default.conf` routes each
+The [unsupported reference examples](examples/README.md) build local images
+from an extracted release archive. `docker/examples/nginx/default.conf` routes each
 Slim front controller to its own `index.php`. A new directory with its own
 `index.php` has to be added there. The image allowlist uses `allow all` so it
 does not inherit the parent `deny all`, and each bare front-controller URL
@@ -93,11 +92,57 @@ is an incident, recovered with the site unreachable from untrusted networks,
 never a routine upgrade step. The root filesystem stays writable because the
 entrypoint writes the configuration.
 
-Two caveats remain. A cross-version upgrade has not been tested, since 7.8.0 is
-the first release with images and there is nothing newer to upgrade to. And
-`read_only: true` silently breaks the setup wizard: the route returns HTTP 200
-without checking whether `file_put_contents` succeeded, so the operator loops
-back to `/setup` with no error shown.
+The production `compose.yaml` shipped with 7.9.0 and 7.8.8 does not pass
+`CHURCHCRM_DB_HOST` or `CHURCHCRM_URL`, and `docker compose pull` never updates
+`compose.yaml`. On a stack created from one of those files, the upgraded
+container opens the setup wizard instead of the site. Those files also keep the
+church logo, letterhead, tax signature images and community plugins only inside
+the web container, so replacing the container loses them. The database and
+photos are on volumes and stay intact. To upgrade such a stack:
+
+1. Copy those files out of the running container:
+
+   ```bash
+   docker compose exec -T web tar -C /var/www/html -cf - --ignore-failed-read \
+     Images/church-logo.png Images/church-letterhead.png \
+     Images/TaxSignatures plugins/community > churchcrm-files.tar
+   ```
+
+2. Replace `compose.yaml` with the production file of the release you are moving
+   to, and add the settings it requires to `.env`: `CHURCHCRM_URL` from 7.9.1,
+   and `CHURCHCRM_VERSION` once the file pins it. The 7.9.1 to 7.9.3 files run
+   `churchcrm/crm:latest-php8-apache`: change `latest` to the release, for
+   example `7.9.3-php8-apache`, or the pull takes the newest release instead.
+   In the 7.9.3 file the scheduler uses the same `image:` line as `web`.
+3. Upgrade with `docker compose pull && docker compose up -d`.
+4. Put the files back and restart `web`, which moves the logo and letterhead
+   onto the `churchcrm-data` volume:
+
+   ```bash
+   docker compose exec -T web tar -C /var/www/html -xf - < churchcrm-files.tar
+   docker compose restart web
+   ```
+
+A custom Member Portal theme in `Include/themes/` is lost the same way. In
+step 1, also save each one, here `mytheme`:
+
+```bash
+docker compose exec -T web tar -C /var/www/html/Include/themes -cf - mytheme > theme.tar
+```
+
+In step 4, before the restart, put it where 7.9.1 and later keep custom themes:
+
+```bash
+docker compose exec -T web sh -c 'mkdir -p /var/lib/churchcrm/themes && tar -C /var/lib/churchcrm/themes -xf -' < theme.tar
+```
+
+A receipt archive inside the container needs the same care; see
+[Compose files from before the backup scripts](https://docs.churchcrm.io/installation/docker#compose-files-from-before-the-backup-scripts).
+
+One caveat remains: `read_only: true` silently breaks the setup wizard. The
+route returns HTTP 200 without checking whether `file_put_contents` succeeded,
+so the operator loops back to `/setup` with no error shown. Cross-version
+upgrades are covered by the upgrade check below.
 
 ### Upgrade check
 
@@ -116,6 +161,11 @@ the result here.
 |---------|------|--------|
 | 7.8.7 → 7.8.8 | production Compose volumes | Passed: schema migrated, person row, admin hash, photos and `Config.php` unchanged |
 | 7.8.8 → 7.9.0 | production Compose volumes | Passed: schema reached 7.9.0, person row, admin hash, photos and `Config.php` unchanged |
+| 7.9.0 → 7.9.1 | persistent data disk | Passed: schema reached 7.9.1, person row, admin hash, photos, church logo, community plugin and `Config.php` unchanged |
+| 7.9.1 → 7.9.2 | persistent data disk | Passed: schema reached 7.9.2, person row, admin hash, photos, church logo, community plugin and `Config.php` unchanged |
+| 7.9.0 → 7.9.2 | persistent data disk | Passed: two releases in one step; same checks as above |
+| 7.9.2 → 7.9.3 | persistent data disk | Passed: schema reached 7.9.3, person row, admin hash, photos, church logo, community plugin and `Config.php` unchanged |
+| 7.9.0 → 7.9.3 | persistent data disk | Passed: three releases in one step; same checks as above |
 
 The production Compose file mounts volumes for photos, community plugins, the
 giving-statement signature and `/var/lib/churchcrm`, where the entrypoint keeps
@@ -193,7 +243,7 @@ The production Compose mounts work independently of this opt-in.
 
 ```bash
 node --test tests/docker/test-release-context.test.js
-node docker/prepare-release-context.js ChurchCRM-7.7.0.zip build-context
+node docker/prepare-release-context.js ChurchCRM-<version>.zip build-context
 mkdir -p build-context/apache
 cp docker/apache/* build-context/apache/
 docker build --target prod -f docker/Dockerfile.churchcrm-apache-php8 -t churchcrm-check:apache build-context

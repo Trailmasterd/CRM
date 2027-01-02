@@ -4,7 +4,7 @@ namespace ChurchCRM\dto;
 
 use ChurchCRM\Utils\DateTimeUtils;
 
-class ChurchCRMRelease
+class ChurchCRMRelease implements \Stringable
 {
     public int $MAJOR = 0;
     public int $MINOR = 0;
@@ -14,8 +14,11 @@ class ChurchCRMRelease
     private string $versionString = '0.0.0';
     private bool $hasVersion = false;
 
-    private const VERSION_PATTERN = '/^\d+\.\d+\.\d+/';
+    private const string VERSION_PATTERN = '/^\d+\.\d+\.\d+/';
 
+    /**
+     * @param array<string, mixed> $releaseArray
+     */
     public function __construct(array $releaseArray)
     {
         $this->rawRelease = $releaseArray;
@@ -45,12 +48,12 @@ class ChurchCRMRelease
         return $this->hasVersion;
     }
 
-    public function equals(ChurchCRMRelease $b): bool
+    public function equals(self $b): bool
     {
         return $this->MAJOR === $b->MAJOR && $this->MINOR === $b->MINOR && $this->PATCH === $b->PATCH;
     }
 
-    public function compareTo(ChurchCRMRelease $b): int
+    public function compareTo(self $b): int
     {
         // Use version_compare() for proper semantic versioning support
         // Handles formats like X.Y.Z, X.Y.Z-alpha, X.Y.Z-rc1, etc.

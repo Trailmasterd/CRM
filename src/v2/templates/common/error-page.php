@@ -18,30 +18,23 @@ use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\Service\DashboardLandingService;
 use ChurchCRM\Utils\InputUtils;
-use ChurchCRM\Utils\VersionUtils;
 
-$code = $code ?? 500;
-$title = $title ?? gettext('Error');
-$message = $message ?? gettext('An unexpected error occurred.');
-$returnUrl = $returnUrl ?? DashboardLandingService::urlFor(AuthenticationManager::getCurrentUser());
-$returnText = $returnText ?? gettext('Return to Dashboard');
+$code ??= 500;
+$title ??= gettext('Error');
+$message ??= gettext('An unexpected error occurred.');
+$returnUrl ??= DashboardLandingService::urlFor(AuthenticationManager::getCurrentUser());
+$returnText ??= gettext('Return to Dashboard');
 // Optional raw HTML block to render after the message (internal use only)
-$extraHtml = $extraHtml ?? '';
-$bStandalone = $bStandalone ?? false;
+$extraHtml ??= '';
+$bStandalone ??= false;
 
 // Last-resort fallback if the #reportIssue header link/modal isn't present on
 // this page (e.g. this partial rendered without Header.php) — a prefilled
 // GitHub issue, not SystemURLs::getSupportURL()'s generic docs site, since a
 // crash report belongs on the tracker, not in user documentation. Mirrors the
 // pattern already used by src/errors/template.php.
-try {
-    $sAppVersion = VersionUtils::getInstalledVersion();
-} catch (\Throwable $e) {
-    $sAppVersion = 'Unknown';
-}
 $sIssueBody = "**Error:** $message\n"
-    . '**Page:** ' . ($_SERVER['REQUEST_URI'] ?? 'Unknown') . "\n"
-    . "**ChurchCRM Version:** $sAppVersion\n"
+    . '**Page:** ' . ($issueReportPath ?? ($_SERVER['REQUEST_URI'] ?? 'Unknown')) . "\n"
     . '**PHP Version:** ' . phpversion();
 $sGithubIssueUrl = 'https://github.com/ChurchCRM/CRM/issues/new'
     . '?title=' . rawurlencode('[Error ' . $code . '] ' . $title)
@@ -98,6 +91,7 @@ $sGithubIssueUrl = 'https://github.com/ChurchCRM/CRM/issues/new'
   // Wire the Report button to open the issue modal if available and set page URL
   document.getElementById('errorReportBtn')?.addEventListener('click', function (ev) {
     ev.preventDefault();
+    <?php if (!isset($issueReportPath)) { ?>
     // Ensure the pageName hidden input is populated with the current full URL so server-side issue body includes it
     try {
       var pageInput = document.querySelector('input[name="pageName"]');
@@ -107,6 +101,7 @@ $sGithubIssueUrl = 'https://github.com/ChurchCRM/CRM/issues/new'
     } catch (e) {
       console.warn('Could not set pageName input for IssueReporter', e);
     }
+    <?php } ?>
 
     // Preferred: trigger the header `#reportIssue` link which already has data-bs-toggle/data-bs-target
     var trigger = document.getElementById('reportIssue');

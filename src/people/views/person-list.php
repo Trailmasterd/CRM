@@ -9,6 +9,7 @@ use ChurchCRM\model\ChurchCRM\GroupQuery;
 use ChurchCRM\model\ChurchCRM\ListOptionQuery;
 use ChurchCRM\model\ChurchCRM\PersonCustomMasterQuery;
 use ChurchCRM\model\ChurchCRM\PropertyQuery;
+use ChurchCRM\Service\PropertyService;
 use ChurchCRM\Service\CustomFieldService;
 use ChurchCRM\Service\GradeService;
 use ChurchCRM\Utils\InputUtils;
@@ -62,10 +63,13 @@ foreach ($ListItem as $element) {
     $RoleList[] = ['id' => $element['OptionId'], 'name' => gettext($element['OptionName'])];
 }
 // Person properties list
-$ListItem = PropertyQuery::create()->filterByProClass("p")->find();
 $PropertyList = [];
-foreach ($ListItem as $element) {
-    $PropertyList[] = gettext($element->getProName());
+foreach (PropertyQuery::create()->filterByProClass('p')->orderByProName()->find() as $property) {
+    $name = gettext($property->getProName());
+    $PropertyList[] = [
+        'id' => $property->getProId(),
+        'name' => $property->getProActive() ? $name : $name . ' (' . gettext('Inactive') . ')',
+    ];
 }
 
 // The route already narrowed $members to the property given by id; this URL drops that filter.
@@ -84,7 +88,7 @@ $allPersonCustomFields = PersonCustomMasterQuery::create()->find();
 // We reuse the already-fetched $allPersonCustomFields collection (sorted in PHP) to avoid
 // an extra DB round-trip.
 $exportCustomFields = iterator_to_array($allPersonCustomFields, false);
-usort($exportCustomFields, fn($a, $b) => $a->getOrder() <=> $b->getOrder());
+usort($exportCustomFields, fn($a, $b): int => $a->getOrder() <=> $b->getOrder());
 $customFieldService = new CustomFieldService();
 $exportCustomFields = array_values(array_filter(
     $exportCustomFields,
@@ -144,7 +148,7 @@ $personListColumns = [
     (object) ['name' => 'Grade', 'displayFunction' => 'getGradeName', 'visible' => 'false', 'emptyOrUnassigned' => 'true'],
     (object) ['name' => 'Birth Date', 'displayFunction' => 'getFormattedBirthDate', 'visible' => 'false', 'emptyOrUnassigned' => 'false'],
     (object) ['name' => 'Address', 'displayFunction' => 'getAddress', 'visible' => 'false', 'emptyOrUnassigned' => 'false'],
-    (object) ['name' => 'Properties', 'displayFunction' => 'getPropertiesString', 'visible' => 'false', 'emptyOrUnassigned' => 'true'],
+    (object) ['name' => 'Properties', 'displayFunction' => '', 'visible' => 'false', 'emptyOrUnassigned' => 'true'],
     (object) ['name' => 'Custom', 'displayFunction' => 'getCustomFields', 'visible' => 'false', 'emptyOrUnassigned' => 'true'],
     (object) ['name' => 'Group', 'displayFunction' => 'getGroups', 'visible' => 'true', 'emptyOrUnassigned' => 'true'],
     (object) ['name' => 'Deceased Status', 'displayFunction' => '', 'visible' => 'false', 'emptyOrUnassigned' => 'false', 'isDeceasedStatus' => true],
@@ -368,6 +372,21 @@ $hasDataQualityIssues = $genderDataCheckCount > 0 || $roleDataCheckCount > 0 ||
                 $customFilterNames   = $customFieldsResult['filterNames'];
                 $customExportValues  = $customFieldsResult['exportValues'];
                 foreach ($columns as $column) {
+                    if ($column->name === 'Properties') {
+                        $propertyIds = [];
+                        $activeNames = [];
+                        foreach (PropertyService::getAssigned($person) as $assignment) {
+                            $propertyIds[] = (string) $assignment->getPropertyId();
+                            $definition = $assignment->getProperty();
+                            if ($definition->getProActive()) {
+                                $activeNames[] = gettext($definition->getProName());
+                            }
+                        }
+                        echo '<td data-search="' . InputUtils::escapeAttribute(json_encode($propertyIds)) . '">'
+                            . InputUtils::escapeHTML($activeNames === [] ? 'Unassigned' : json_encode($activeNames, JSON_UNESCAPED_UNICODE))
+                            . '</td>';
+                        continue;
+                    }
                     // Output ALL columns - DataTables JS config controls visibility
                     
                     echo '<td>';
@@ -482,7 +501,7 @@ $hasDataQualityIssues = $genderDataCheckCount > 0 || $roleDataCheckCount > 0 ||
                         }
                         // Format groups nicely as badges - include hidden JSON for filtering
                         elseif ($column->displayFunction === 'getGroups') {
-                            if (is_array($columnData) && !empty($columnData)) {
+                            if (is_array($columnData) && $columnData !== []) {
                                 // Always render badges for display
                                 foreach ($columnData as $group) {
                                     echo '<span class="badge bg-info-lt text-info me-1">' . InputUtils::escapeHTML($group) . '</span>';
@@ -517,18 +536,9 @@ $hasDataQualityIssues = $genderDataCheckCount > 0 || $roleDataCheckCount > 0 ||
                         elseif ($column->displayFunction === 'getFamilyRoleName') {
                             echo InputUtils::escapeHTML((string) emptyOrUnassigned($columnData));
                         }
-                        // Handle Properties column (hidden for filter)
-                        elseif ($column->displayFunction === 'getPropertiesString') {
-                            if (is_array($columnData) && !empty($columnData)) {
-                                // Output as JSON for quote-based filter matching (HTML-escaped to prevent XSS)
-                                echo InputUtils::escapeHTML(json_encode($columnData, JSON_UNESCAPED_UNICODE));
-                            } else {
-                                echo 'Unassigned';
-                            }
-                        }
                         // Handle Custom column (hidden for filter)
                         elseif ($column->displayFunction === 'getCustomFields') {
-                            if (is_array($columnData) && !empty($columnData)) {
+                            if (is_array($columnData) && $columnData !== []) {
                                 // Output as JSON for quote-based filter matching (HTML-escaped to prevent XSS)
                                 echo InputUtils::escapeHTML(json_encode($columnData, JSON_UNESCAPED_UNICODE));
                             } else {
@@ -721,7 +731,7 @@ $hasDataQualityIssues = $genderDataCheckCount > 0 || $roleDataCheckCount > 0 ||
             order: [[ <?php echo $firstVisibleColumnId ?> ,"asc" ]]
         }
 
-        $.extend(dataTableConfig, window.CRM.plugin.dataTable);
+        $.extend(dataTableConfig, window.CRM.plugin.peopleDataTable);
 
         oTable = $('#members').DataTable(dataTableConfig);
 
@@ -789,7 +799,7 @@ $hasDataQualityIssues = $genderDataCheckCount > 0 || $roleDataCheckCount > 0 ||
                 });
                 return {
                     value: val,
-                    text: optionEl ? optionEl.textContent : val
+                    text: colName !== 'Properties' && optionEl ? optionEl.textContent : val
                 };
             });
         }

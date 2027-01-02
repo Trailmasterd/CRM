@@ -23,12 +23,12 @@ use ChurchCRM\view\PageHeader;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\Exception\HttpNotFoundException;
+use Slim\Exception\HttpForbiddenException;
 use Slim\Routing\RouteCollectorProxy;
 use Slim\Views\PhpRenderer;
 
 // Reports -> People Reports: the people queries of the frozen Query View
-// (issue #9995) rebuilt as an MVC page on Propel. Open to every staff user, who can
-// already read and export the person list (#9003).
+// (issue #9995) rebuilt as an MVC page on Propel. Staff can read reports. CSV downloads require canExportPeopleLists().
 $app->group('/reports', function (RouteCollectorProxy $group): void {
     $group->get('', 'getPeopleReportsIndex');
     $group->get('/', 'getPeopleReportsIndex');
@@ -189,6 +189,7 @@ function getPeopleDirectory(Request $request, Response $response): Response
         'bDirPersonalEmail' => 'personalEmail',
         'bDirPersonalWorkEmail' => 'personalWorkEmail',
         'bDirPhoto' => 'photo',
+        'bDirClassification' => 'classification',
     ];
 
     return (new PhpRenderer(__DIR__ . '/../views/'))->render($response, 'reports/directory.php', [
@@ -245,8 +246,8 @@ function postPeopleDirectory(Request $request, Response $response): Response
     }
 
     $ids = fn (string $key): array => array_values(array_map(
-        fn ($value): int => InputUtils::filterInt($value),
-        array_filter((array) ($post[$key] ?? []), 'is_scalar')
+        InputUtils::filterInt(...),
+        array_filter((array) ($post[$key] ?? []), is_scalar(...))
     ));
     $flag = fn (string $key): bool => isset($post[$key]);
 
@@ -264,6 +265,7 @@ function postPeopleDirectory(Request $request, Response $response): Response
         'personalEmail' => $flag('bDirPersonalEmail'),
         'personalWorkEmail' => $flag('bDirPersonalWorkEmail'),
         'photo' => $flag('bDirPhoto'),
+        'classification' => $flag('bDirClassification'),
     ];
     $customFieldOrders = [];
     foreach (array_keys($post) as $name) {
@@ -274,16 +276,21 @@ function postPeopleDirectory(Request $request, Response $response): Response
 
     $text = fn (string $key, int $length = 255): string => mb_substr(trim((string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', is_scalar($post[$key] ?? null) ? (string) $post[$key] : '')), 0, $length);
     $paper = $text('PageSize');
+    $rawMemberFlag = array_key_exists('sDirMemberFlag', $post) && is_scalar($post['sDirMemberFlag'])
+        ? (string) $post['sDirMemberFlag']
+        : DirectoryReportService::DEFAULT_MEMBER_FLAG;
+    $memberFlag = mb_substr((string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', $rawMemberFlag), 0, 20);
 
     $options = [
         'classifications' => $classifications === [] ? null : $classifications,
         'groups' => $ids('GroupID'),
-        'cartIds' => $cartDirectory ? array_map('intval', array_filter(explode(',', Cart::getCartIdString()))) : null,
+        'cartIds' => $cartDirectory ? array_map(intval(...), array_filter(explode(',', Cart::getCartIdString()))) : null,
         'excludeInactive' => $flag('bExcludeInactive'),
         'headRoles' => $ids('sDirRoleHead'),
         'spouseRoles' => $ids('sDirRoleSpouse'),
         'show' => $show,
         'customFieldOrders' => $customFieldOrders,
+        'memberFlag' => $memberFlag,
     ];
     // Remember DirectoryReportService option keys only (issue #11465); layout/title stay
     // session-ephemeral. Cart directory omits classifications, so it must not overwrite prefs.
@@ -323,6 +330,7 @@ function peopleDirectoryBadRequest(Response $response): Response
 }
 
 /**
+ * @param array<string, mixed> $args
  * @return array{service: PeopleReportService, slug: string, report: array, values: array, missing: string[]}
  */
 function resolvePeopleReport(Request $request, array $args): array
@@ -378,6 +386,10 @@ function getPeopleReportCsv(Request $request, Response $response, array $args): 
 {
     ['service' => $service, 'slug' => $slug, 'report' => $report, 'values' => $values, 'missing' => $missing] = resolvePeopleReport($request, $args);
 
+    if (!AuthenticationManager::getCurrentUser()->canExportPeopleLists()) {
+        throw new HttpForbiddenException($request, gettext('Access Denied'));
+    }
+
     $rows = $missing === [] ? $service->run($slug, $values) : [];
 
     $exporter = new CsvExporter();
@@ -402,6 +414,7 @@ function getPeopleReportCsv(Request $request, Response $response, array $args): 
  * The resolved parameters as query-string values, so the CSV link and the
  * labels run the same report the page shows.
  *
+ * @param array<string, mixed> $report
  * @return array<string, mixed>
  */
 function peopleReportQueryParams(array $report, array $values): array
@@ -409,7 +422,7 @@ function peopleReportQueryParams(array $report, array $values): array
     $params = [];
     foreach (array_keys($report['params']) as $key) {
         $value = $values[$key] ?? null;
-        if ($value === null || $value === [] || $value === false) {
+        if (in_array($value, [null, [], false], true)) {
             continue;
         }
         $params[$key] = $value;

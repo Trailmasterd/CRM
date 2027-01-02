@@ -19,11 +19,11 @@ use InvalidArgumentException;
 class ReportPresetService
 {
     public const MAX_PER_REPORT = 50;
-    private const MAX_NAME = 100;
-    private const MAX_LIST = 20000;
-    private const MAX_TEXT = 2000;
+    private const int MAX_NAME = 100;
+    private const int MAX_LIST = 20000;
+    private const int MAX_TEXT = 2000;
 
-    private const FINANCE_REPORTS = [
+    private const array FINANCE_REPORTS = [
         'giving-statements', 'zero-givers', 'family-pledge-summary', 'pledge-comparison',
         'missing-pledges', 'pledge-reminders', 'voting-members', 'deposits', 'year-end',
     ];
@@ -113,7 +113,7 @@ class ReportPresetService
             throw new InvalidArgumentException(gettext('There are no report options to save.'));
         }
         if ($report === 'voting-members') {
-            VotingMembersService::criteria(array_filter($options, static fn ($value): bool => $value !== ''));
+            VotingMembersService::criteria(array_filter($options, static fn (string|array $value): bool => $value !== ''));
         }
 
         return $options;
@@ -145,13 +145,16 @@ class ReportPresetService
         if (!is_scalar($value)) {
             return null;
         }
+        if ($type === 'marker') {
+            return mb_substr((string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', (string) $value), 0, 20);
+        }
         $value = trim((string) $value);
 
         if ($type === 'text') {
             return mb_strlen($value) <= self::MAX_TEXT ? $value : null;
         }
         if ($type === 'choice') {
-            return in_array($value, array_map('strval', $rule[1]), true) ? $value : null;
+            return in_array($value, array_map(strval(...), $rule[1]), true) ? $value : null;
         }
         if ($value === '') {
             return '';
@@ -184,6 +187,7 @@ class ReportPresetService
             'giving-statements' => $dates + $filters + [
                 'datetype' => ['choice', ['Payment', 'Deposit']],
                 'deposit' => ['int'],
+                'personId' => ['int'],
                 'minimum' => ['amount'],
                 'remittance' => ['choice', ['yes', 'no']],
             ],
@@ -210,7 +214,7 @@ class ReportPresetService
                 'output' => ['choice', ['pdf', 'csv']],
                 'sort' => ['choice', ['deposit', 'fund', 'family']],
                 'detail_level' => ['choice', ['detail', 'medium', 'summary']],
-                'method' => ['choices', ['CHECK', 'CASH', 'CREDITCARD', 'BANKDRAFT', 'TRANSFER']],
+                'method' => ['choices', ['CHECK', 'CASH', 'CREDITCARD', 'BANKDRAFT', 'TRANSFER', 'NONCASH']],
             ],
             'directory' => $this->directoryFields(),
             'letters-and-labels' => [
@@ -244,10 +248,11 @@ class ReportPresetService
             'NumCols' => ['choice', [1, 2, 3]],
             'PageSize' => ['choice', ['letter', 'legal', 'a4']],
             'FSize' => ['choice', [6, 8, 10, 12, 14, 16]],
+            'sDirMemberFlag' => ['marker'],
         ];
         foreach (['bExcludeInactive', 'bDirAddress', 'bDirMailingAddress', 'bDirWedding', 'bDirBirthday', 'bDirFamilyPhone',
             'bDirFamilyWork', 'bDirFamilyCell', 'bDirPersonalPhone', 'bDirPersonalWork', 'bDirPersonalCell',
-            'bDirPersonalEmail', 'bDirPersonalWorkEmail', 'bDirPhoto', 'bDirUseTitlePage'] as $name) {
+            'bDirPersonalEmail', 'bDirPersonalWorkEmail', 'bDirPhoto', 'bDirClassification', 'bDirUseTitlePage'] as $name) {
             $fields[$name] = $flag;
         }
         foreach ((new CustomFieldService())->getVisiblePersonFields() as $customField) {

@@ -95,7 +95,7 @@ function financeEnvelopeManager(Request $request, Response $response): Response
             is_array($input['personEnvelopes'] ?? null) ? $input['personEnvelopes'] : [],
             is_array($input['originalPersonEnvelopes'] ?? null) ? $input['originalPersonEnvelopes'] : [],
         )) {
-            $errorMessage = gettext('You need Edit Records permission to change a person\'s envelope number.');
+            $errorMessage = gettext("You need Edit Records permission to change a person's envelope number.");
             $isUnsaved = true;
         }
         foreach ($slots as &$slot) {
@@ -144,7 +144,7 @@ function financeEnvelopeManager(Request $request, Response $response): Response
         if ($errorMessage !== '') {
             $isUnsaved = true;
         } elseif ($includePeople && !$includeFamilies && !$canEditPersonEnvelopes) {
-            $errorMessage = gettext('You need Edit Records permission to change a person\'s envelope number.');
+            $errorMessage = gettext("You need Edit Records permission to change a person's envelope number.");
             $isUnsaved = true;
         } elseif ($invalid) {
             $errorMessage = sprintf(gettext('Envelope numbers must be whole numbers from 0 to %d. Nothing was saved.'), EnvelopeService::MAX_ENVELOPE);
@@ -277,7 +277,7 @@ function financeEnvelopeManager(Request $request, Response $response): Response
         'sPageSubtitle' => gettext('Assign and manage donation envelope numbers'),
         'aBreadcrumbs' => PageHeader::breadcrumbs(array_values(array_filter([
             [gettext('Finance'), '/finance/'],
-            AuthenticationManager::getCurrentUser()->isAdmin() ? [gettext('Finance Settings'), '/admin/finance'] : null,
+            AuthenticationManager::getCurrentUser()->isManageFinanceSettingsEnabled() ? [gettext('Finance Settings'), '/admin/finance'] : null,
             [gettext('Envelope Manager')],
         ]))),
         'sPageHeaderButtons' => PageHeader::buttons([

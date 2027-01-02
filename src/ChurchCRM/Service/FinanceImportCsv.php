@@ -3,6 +3,7 @@
 namespace ChurchCRM\Service;
 
 use ChurchCRM\Exceptions\ImportRowsInvalidException;
+use ChurchCRM\model\ChurchCRM\Pledge;
 use ChurchCRM\Utils\CsvDelimiter;
 use ChurchCRM\Utils\DateTimeUtils;
 use ChurchCRM\Utils\InputUtils;
@@ -11,7 +12,7 @@ use InvalidArgumentException;
 final class FinanceImportCsv
 {
     public const MAX_BYTES = 4 * 1024 * 1024;
-    private const MAX_ROWS = 5000;
+    private const int MAX_ROWS = 5000;
 
     public static function types(): array
     {
@@ -25,7 +26,7 @@ final class FinanceImportCsv
     public static function fields(string $type): array
     {
         return [
-            'family' => [gettext('Family match value'), gettext('Use the External Family ID, ChurchCRM envelope number, or exact family name.'), true, ['External Family ID', 'ExternalFamilyID', 'Envelope Number', 'Envelope', 'Family Name']],
+            'family' => [gettext('Family in File'), gettext('Use the External Family ID, ChurchCRM envelope number, or exact family name.'), true, ['External Family ID', 'ExternalFamilyID', 'Envelope Number', 'Envelope', 'Family Name']],
             'fund' => [gettext('Fund'), gettext('Use a category, campaign, or fund column. Leave this blank to choose one fund for the file.'), false, ['Category', 'Campaign', 'Fund']],
             ...($type === 'both' ? [
                 'type' => [gettext('Record type'), gettext('Each row must say Payment or Pledge. Use a single CSV with a header row.'), true, ['Type', 'Record Type']],
@@ -33,7 +34,7 @@ final class FinanceImportCsv
             ...($type !== 'Pledge' ? [
                 'date' => [gettext('Payment Date'), gettext('Use the date the gift was received, including the year.'), true, ['Date', 'Payment Date']],
                 'amount' => [gettext('Payment Amount'), gettext('Use the full gift amount with up to two decimal places. A currency symbol is ignored.'), true, ['Amount', 'Payment Amount']],
-                'method' => [gettext('Payment Method'), gettext('Cash, check, credit card, bank draft, and bank transfer are recorded. Other values, such as Online, leave the method blank.'), false, ['Payment Method', 'Method']],
+                'method' => [gettext('Payment Method'), gettext('Cash, check, credit card, bank draft, bank transfer, and gift in kind are recorded. Other values, such as Online, leave the method blank. A gift in kind needs a note that says what was given.'), false, ['Payment Method', 'Method']],
                 'check' => [gettext('Check Number'), gettext('Use the check number column if the export has one.'), false, ['Check #', 'Check Number']],
                 'deductible' => [gettext('Tax Deductible'), gettext('Use Yes or No, True or False, or 1 or 0. A blank value uses the standard fully deductible amount.'), false, ['Tax Deductible']],
             ] : []),
@@ -104,7 +105,7 @@ final class FinanceImportCsv
                 throw new InvalidArgumentException(gettext('The file contains no records.'));
             }
 
-            return ['headers' => array_map('trim', $headers), 'rows' => $rows];
+            return ['headers' => array_map(trim(...), $headers), 'rows' => $rows];
         } finally {
             fclose($stream);
         }
@@ -141,6 +142,9 @@ final class FinanceImportCsv
         ];
     }
 
+    /**
+     * @param array<string, mixed> $csv
+     */
     public static function map(array $csv, string $mode, array $mapping, string $dateOrder = 'iso', string $decimal = '.', bool $skipInvalid = false): array
     {
         if (!isset(self::dateOrders()[$dateOrder])) {
@@ -193,7 +197,7 @@ final class FinanceImportCsv
                 if (mb_strlen($transferReference ?? '') > 255) {
                     throw new InvalidArgumentException(gettext('Transfer reference must be 255 characters or fewer.'));
                 }
-                $check = $isPledge || $method === 'TRANSFER' || $value('check') === '' ? null : filter_var(ltrim($value('check'), '0') ?: '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                $check = $isPledge || in_array($method, ['TRANSFER', Pledge::METHOD_GIFT_IN_KIND], true) || $value('check') === '' ? null : filter_var(ltrim($value('check'), '0') ?: '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
                 if ($check === false) {
                     throw new InvalidArgumentException(gettext('Enter a valid check number.'));
                 }
@@ -208,6 +212,12 @@ final class FinanceImportCsv
                     default => 'Other',
                 } : null;
                 $note = $value('note');
+                if ($method === Pledge::METHOD_GIFT_IN_KIND && trim($note) === '') {
+                    throw new InvalidArgumentException(gettext('Describe what was given.'));
+                }
+                if ($method === Pledge::METHOD_GIFT_IN_KIND && !$deductible) {
+                    throw new InvalidArgumentException(gettext('A gift in kind has no non-deductible amount.'));
+                }
                 if ($schedule === 'Other' && strcasecmp($frequency, 'Other') !== 0) {
                     $note = trim($note . "\n" . sprintf(gettext('Source pledge frequency: %s'), $frequency));
                 }
@@ -246,11 +256,33 @@ final class FinanceImportCsv
             [, $first, , $second, $year] = $parts;
             [$month, $day] = $order === 'mdy' ? [$first, $second] : [$second, $first];
         }
-        $date = isset($year) ? DateTimeUtils::parseIsoDate(sprintf('%04d-%02d-%02d', $year, $month, $day)) : '';
+        $date = isset($year, $month, $day) ? DateTimeUtils::parseIsoDate(sprintf('%04d-%02d-%02d', $year, $month, $day)) : '';
         if ($date === '') {
             throw new InvalidArgumentException(gettext('Use a valid date with a four-digit year and the selected date order.'));
         }
         return $date;
+    }
+
+    /**
+     * Identifies the step 3 settings and unreadable-record list a skip confirmation refers to.
+     * Column choices are compared as the column numbers map() reads, so "01" and 1 are the same choice.
+     *
+     * @param array<int|string, mixed> $mapping
+     * @param array<int, string> $errors
+     */
+    public static function rowErrorSignature(string $mode, array $mapping, string $dateOrder, string $decimal, array $errors): string
+    {
+        $columns = [];
+        foreach (array_keys(self::fields($mode)) as $key) {
+            $selected = $mapping[$key] ?? '';
+            $columns[$key] = is_string($selected) || is_int($selected) ? (string) $selected : null;
+            if (is_string($columns[$key]) && ctype_digit($columns[$key])) {
+                $columns[$key] = (string) (int) $columns[$key];
+            }
+        }
+        ksort($errors);
+
+        return hash('sha256', json_encode([$mode, $columns, $dateOrder, $decimal, $errors], JSON_THROW_ON_ERROR));
     }
 
     /** Signed cents; a negative or zero amount is kept so the preview can list it as skipped. */
@@ -275,6 +307,7 @@ final class FinanceImportCsv
             'card', 'credit card', 'creditcard' => 'CREDITCARD',
             'ach', 'bank draft', 'bankdraft', 'eft' => 'BANKDRAFT',
             'bank transfer', 'transfer', 'virement' => 'TRANSFER',
+            'gift in kind', 'in kind', 'in-kind', 'noncash', 'non-cash' => Pledge::METHOD_GIFT_IN_KIND,
             default => $check > 0 ? 'CHECK' : null,
         };
     }

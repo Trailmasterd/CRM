@@ -166,7 +166,7 @@ $(() => {
         loadRoster(eventId);
       })
       .catch((err) => {
-        window.CRM.notify(err.serverMessage || i18next.t("Check-in failed. Please try again."), {
+        window.CRM.notify(escapeHtml(err.serverMessage || i18next.t("Check-in failed. Please try again.")), {
           type: "danger",
           delay: 5000,
         });
@@ -189,7 +189,7 @@ $(() => {
         loadRoster(eventId);
       })
       .catch((err) => {
-        window.CRM.notify(err.serverMessage || i18next.t("Check-out failed. Please try again."), {
+        window.CRM.notify(escapeHtml(err.serverMessage || i18next.t("Check-out failed. Please try again.")), {
           type: "danger",
           delay: 5000,
         });
@@ -271,6 +271,28 @@ function updateRosterCounts() {
   $("#rosterStats").text(`${checkedIn} / ${total} ${i18next.t("checked in")}`);
   $("#notCheckedInCount").text(waiting);
   $("#checkedInCount").text(checkedIn);
+
+  const demographics = { men: 0, women: 0, boys: 0, girls: 0, unassigned: 0 };
+  for (const member of rosterMembers) {
+    if (member.status !== "checked_in") continue;
+    const bucket = Object.hasOwn(demographics, member.demographicBucket) ? member.demographicBucket : "unassigned";
+    demographics[bucket]++;
+  }
+  const labels = [
+    ["men", i18next.t("Men")],
+    ["women", i18next.t("Women")],
+    ["boys", i18next.t("Boys")],
+    ["girls", i18next.t("Girls")],
+    ["unassigned", i18next.t("Unassigned")],
+  ];
+  const $demographics = $("#rosterDemographics").empty();
+  for (const [key, label] of labels) {
+    $demographics.append(
+      $("<span>", { class: "badge bg-secondary-lt text-secondary", "data-demographic": key }).text(
+        `${label}: ${demographics[key]}`,
+      ),
+    );
+  }
   // Rows stay in the left list after check-in, so that column is never empty.
   $("#notCheckedInEmpty").addClass("d-none");
   $("#checkedInEmpty").toggleClass("d-none", checkedIn > 0);
@@ -498,7 +520,7 @@ $(document).on("click", ".roster-action-btn", function () {
         checkout: i18next.t("Check-out failed. Please try again."),
         undo: i18next.t("Undo failed. Please try again."),
       };
-      window.CRM.notify(err.serverMessage || fallbacks[action], { type: "danger", delay: 5000 });
+      window.CRM.notify(escapeHtml(err.serverMessage || fallbacks[action]), { type: "danger", delay: 5000 });
     });
 });
 
@@ -563,7 +585,7 @@ $(() => {
       })
       .catch((err) => {
         const msg = err?.message || i18next.t("Check-in failed. Please try again.");
-        window.CRM.notify(msg, { type: "danger", delay: 5000 });
+        window.CRM.notify(escapeHtml(msg), { type: "danger", delay: 5000 });
       });
   });
 
@@ -774,7 +796,7 @@ $(() => {
       })
       .catch((err) => {
         const msg = err?.message || i18next.t("Check-out failed. Please try again.");
-        window.CRM.notify(msg, { type: "danger", delay: 5000 });
+        window.CRM.notify(escapeHtml(msg), { type: "danger", delay: 5000 });
       });
   }
 
@@ -812,7 +834,7 @@ $(() => {
         }
       })
       .catch((err) => {
-        window.CRM.notify(err.serverMessage || i18next.t("Failed to delete. Please try again."), {
+        window.CRM.notify(escapeHtml(err.serverMessage || i18next.t("Failed to delete. Please try again.")), {
           type: "danger",
           delay: 5000,
         });

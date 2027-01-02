@@ -3,9 +3,10 @@
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\dto\SystemURLs;
 use ChurchCRM\model\ChurchCRM\Person;
+use ChurchCRM\Utils\CurrencyFormatter;
 use ChurchCRM\Utils\InputUtils;
 
-$sRootPath = $sRootPath ?? SystemURLs::getRootPath();
+$sRootPath ??= SystemURLs::getRootPath();
 $eventId = (int) $event->getId();
 
 require SystemURLs::getDocumentRoot() . '/Include/Header.php';
@@ -60,6 +61,11 @@ $inactive = (int) $event->getInActive() === 1;
             <dd class="col-sm-9"><?= InputUtils::escapeHTML($bodyText) ?></dd>
           <?php endif; ?>
 
+          <?php if ($offeringAmount !== null): ?>
+            <dt class="col-sm-3"><?= gettext('Offering') ?></dt>
+            <dd class="col-sm-9"><?= InputUtils::escapeHTML(CurrencyFormatter::format($offeringAmount)) ?></dd>
+          <?php endif; ?>
+
           <?php if (!empty($linkedGroups)): ?>
             <dt class="col-sm-3"><?= gettext('Linked Groups') ?></dt>
             <dd class="col-sm-9">
@@ -111,7 +117,7 @@ $inactive = (int) $event->getInActive() === 1;
           <div class="card-options gap-1">
             <?php if (!empty($attendees)): ?>
               <button type="button" id="event-add-attendees-to-cart" class="btn btn-sm btn-outline-primary"
-                      data-person-ids="<?= InputUtils::escapeAttribute(implode(',', array_unique(array_map('intval', array_column($attendees, 'personId'))))) ?>">
+                      data-person-ids="<?= InputUtils::escapeAttribute(implode(',', array_unique(array_map(intval(...), array_column($attendees, 'personId'))))) ?>">
                 <i class="fa-solid fa-cart-plus me-1"></i><?= gettext('Add All to Cart') ?>
               </button>
             <?php endif; ?>

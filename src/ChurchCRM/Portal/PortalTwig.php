@@ -9,6 +9,7 @@ use ChurchCRM\Portal\Auth\LoginAsPerson;
 use ChurchCRM\Portal\Auth\PortalContext;
 use ChurchCRM\Twig\GettextExtension;
 use ChurchCRM\Utils\LoggerUtils;
+use ChurchCRM\Utils\VersionUtils;
 use Laminas\Diactoros\Response as Psr7Response;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -28,7 +29,8 @@ use Twig\Loader\FilesystemLoader;
  * relative path wins; the `@default` namespace lets an override extend the core
  * template it replaces. Templates compile to a cache under `Include/cache/` with
  * `auto_reload`, which is what makes a file edited over FTP live on the next
- * request (decision P7).
+ * request (decision P7). The cache is kept per installed version, because an
+ * upgrade can leave new templates with older timestamps than the compiled ones.
  *
  * When the active theme fails at render time the failure is loud (P8): the
  * administrator gets the error page with theme, file, line and message, members
@@ -356,12 +358,11 @@ class PortalTwig
      * The compile cache directory, created on first use. When it cannot be
      * written (a read-only deployment, say), templates are compiled in memory
      * instead of failing the request.
-     *
-     * @return string|false
      */
     private static function getCacheDirectory(): string|false
     {
-        $cacheDirectory = rtrim(SystemURLs::getDocumentRoot(), '/\\') . self::CACHE_DIRECTORY;
+        $cacheDirectory = rtrim(SystemURLs::getDocumentRoot(), '/\\') . self::CACHE_DIRECTORY
+            . '/' . VersionUtils::getInstalledVersion();
         if (!is_dir($cacheDirectory) && !@mkdir($cacheDirectory, 0o775, true) && !is_dir($cacheDirectory)) {
             return false;
         }

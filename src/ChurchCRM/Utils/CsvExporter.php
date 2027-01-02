@@ -23,17 +23,13 @@ use ChurchCRM\dto\SystemConfig;
  */
 class CsvExporter
 {
-    private Writer $writer;
-    private string $charset;
+    private readonly Writer $writer;
     /**
-     * Constructor
-     *
      * @param string $charset Character set for encoding (default: UTF-8)
      * @throws Exception
      */
-    public function __construct(string $charset = 'UTF-8')
+    public function __construct(private readonly string $charset = 'UTF-8')
     {
-        $this->charset = $charset;
         // Create a writer using a temporary file with seek support
         $tempFile = tmpfile();
         if ($tempFile === false) {
@@ -132,7 +128,7 @@ class CsvExporter
      */
     public function insertHeaders(array $headers): self
     {
-        $processed = array_map([$this, 'processValue'], $headers);
+        $processed = array_map($this->processValue(...), $headers);
         $this->writer->insertOne($processed);
         return $this;
     }
@@ -141,12 +137,19 @@ class CsvExporter
      * Insert a single data row
      *
      * @param array $row Row data
+     * @param list<int> $decimalColumns Column indexes that may contain plain decimal amounts
      * @throws Exception
      */
-    public function insertRow(array $row): self
+    public function insertRow(array $row, array $decimalColumns = []): self
     {
-        $processed = array_map([$this, 'processValue'], $row);
-        $this->writer->insertOne($processed);
+        foreach ($row as $column => $value) {
+            if (in_array($column, $decimalColumns, true) && preg_match('/\A-?[0-9]+(?:\.[0-9]+)?\z/', (string) $value) === 1) {
+                $row[$column] = (string) $value;
+            } else {
+                $row[$column] = $this->processValue($value);
+            }
+        }
+        $this->writer->insertOne($row);
         return $this;
     }
 
